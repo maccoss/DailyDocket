@@ -6,24 +6,33 @@ using System.Text.Json.Nodes;
 namespace DailyDocket.Hook;
 
 /// <summary>
-/// PreToolUse on every send tool: a call goes through only if it is, exactly, one the app claimed.
+/// PreToolUse on every send tool: only a claimed call goes through, once, and what goes through is
+/// the claimed input itself, never what Claude typed.
 /// </summary>
 /// <remarks>
 /// <para>The claims file is a JSON array written by the app for one Send run:
-/// <c>[{"id": "&lt;outbox id&gt;", "tool_name": "...", "tool_input": {...}}]</c>. A call matches
-/// when its tool name is the same and its input, with object keys in a fixed order, is the same
-/// JSON: every recipient, thread id and byte of the body. Each claim is used once; a second
-/// identical call is denied, so Claude cannot send a message twice.</para>
-/// <para>Comparing the whole input rather than chosen fields means a field we did not think of
-/// (a bcc, an attachment) cannot slip through.</para>
+/// <c>[{"id": "&lt;outbox id&gt;", "tool_name": "...", "tool_input": {...}}]</c>. A call is for a
+/// claim when its tool name is the same. The guard then allows it with the claim's input as
+/// <c>updatedInput</c>, so the connector receives exactly what the app claimed: every recipient,
+/// thread id and byte of the body. Each claim is used once; a second call is denied, so Claude
+/// cannot send a message twice.</para>
+/// <para>It used to compare Claude's input with the claim and deny any difference. That held the
+/// text exactly, but Haiku had to retype every argument, and some calendar event ids (invitations
+/// from Outlook) are about 200 characters of repeating base32: one slipped character and the RSVP
+/// was refused (December 2026, on Skiddaw). Replacing the input is stricter than comparing it:
+/// whatever Claude was told or typed, only the claimed call reaches the connector. Checked live
+/// in December 2026: under dontAsk, with the tool off the allowlist, an allow with updatedInput
+/// runs the tool with the replaced input, and the PostToolUse capture sees the replaced input.</para>
+/// <para>Comparing (or replacing) the whole input rather than chosen fields means a field we did
+/// not think of (a bcc, an attachment) cannot slip through.</para>
 /// </remarks>
 internal static class SendGuard
 {
     /// <summary>
-    /// The hook's stdout: an allow for a claimed call, else a deny. The send tool is deliberately not
-    /// on the run's allowlist, so only this allow lets it run: if the guard crashes, times out or
-    /// cannot start (which Claude Code treats as non-blocking), permission mode dontAsk refuses the
-    /// call instead of letting it through unchecked.
+    /// The hook's stdout: an allow carrying the claimed input for a claimed tool, else a deny. The
+    /// send tool is deliberately not on the run's allowlist, so only this allow lets it run: if the
+    /// guard crashes, times out or cannot start (which Claude Code treats as non-blocking),
+    /// permission mode dontAsk refuses the call instead of letting it through unchecked.
     /// </summary>
     public static string Decide(string input, string claimsPath)
     {
@@ -39,35 +48,40 @@ internal static class SendGuard
         var claims = JsonNode.Parse(File.ReadAllText(claimsPath)) as JsonArray
             ?? throw new JsonException("The claims file is not a JSON array.");
 
-        foreach (var claim in claims.OfType<JsonObject>())
+        var forTool = claims.OfType<JsonObject>()
+            .Where(c => c["id"]?.GetValue<string>() is not null
+                && c["tool_input"] is JsonObject
+                && string.Equals(c["tool_name"]?.GetValue<string>(), toolName, StringComparison.Ordinal))
+            .ToList();
+
+        // The claim whose input Claude copied exactly; failing that, the only claim for this tool.
+        // With two claims for one tool and an input matching neither, which one Claude meant is a
+        // guess, so nothing goes. (Each Send run claims one item today.)
+        var claim = forTool.FirstOrDefault(c => string.Equals(Canonical(c["tool_input"]), toolInput, StringComparison.Ordinal))
+            ?? (forTool.Count == 1 ? forTool[0] : null);
+        if (claim is null)
         {
-            var id = claim["id"]?.GetValue<string>();
-            if (id is null
-                || !string.Equals(claim["tool_name"]?.GetValue<string>(), toolName, StringComparison.Ordinal)
-                || !string.Equals(Canonical(claim["tool_input"]), toolInput, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            // Claude Code runs the hooks of parallel tool calls at the same time, so reading a list
-            // of used ids and appending later would let two identical calls both pass. Creating the
-            // marker file is the claim: the file system lets exactly one CreateNew succeed.
-            try
-            {
-                using (new FileStream(UsedMarker(claimsPath, id), FileMode.CreateNew, FileAccess.Write))
-                {
-                }
-            }
-            catch (IOException) when (File.Exists(UsedMarker(claimsPath, id)))
-            {
-                return Deny($"outbox item {id} has already been sent in this run.");
-            }
-
-            return Allow();
+            return Deny($"this {toolName} call does not match any claimed outbox item "
+                + $"(input hash {Hash(toolInput)}). Send only the claimed items, unchanged.");
         }
 
-        return Deny($"this {toolName} call does not match any claimed outbox item exactly "
-            + $"(input hash {Hash(toolInput)}). Send only the claimed items, unchanged.");
+        var id = claim["id"]!.GetValue<string>();
+
+        // Claude Code runs the hooks of parallel tool calls at the same time, so reading a list
+        // of used ids and appending later would let two calls both pass. Creating the marker file
+        // is the claim: the file system lets exactly one CreateNew succeed.
+        try
+        {
+            using (new FileStream(UsedMarker(claimsPath, id), FileMode.CreateNew, FileAccess.Write))
+            {
+            }
+        }
+        catch (IOException) when (File.Exists(UsedMarker(claimsPath, id)))
+        {
+            return Deny($"outbox item {id} has already been sent in this run.");
+        }
+
+        return Allow((JsonObject)claim["tool_input"]!.DeepClone(), replaced: !string.Equals(Canonical(claim["tool_input"]), toolInput, StringComparison.Ordinal));
     }
 
     /// <summary>The JSON with object keys sorted, compact, so key order cannot cause a mismatch.</summary>
@@ -89,13 +103,16 @@ internal static class SendGuard
     /// </summary>
     internal static string UsedMarker(string claimsPath, string id) => $"{claimsPath}.used.{Hash(id)}";
 
-    private static string Allow() => new JsonObject
+    private static string Allow(JsonObject claimedInput, bool replaced) => new JsonObject
     {
         ["hookSpecificOutput"] = new JsonObject
         {
             ["hookEventName"] = "PreToolUse",
             ["permissionDecision"] = "allow",
-            ["permissionDecisionReason"] = "DailyDocket send guard: matches a claimed outbox item.",
+            ["permissionDecisionReason"] = replaced
+                ? "DailyDocket send guard: sent as the claimed outbox item, with its exact arguments in place of the ones typed."
+                : "DailyDocket send guard: matches a claimed outbox item.",
+            ["updatedInput"] = claimedInput,
         },
     }.ToJsonString();
 

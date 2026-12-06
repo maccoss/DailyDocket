@@ -97,7 +97,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Action<Core.Sync.DataSyncResult> bookSynced = result => OnUi(() =>
         {
             _dataProblem = result.Problem ?? (result.SetAside is { } branch
-                ? $"A to-do was changed on two computers at once. This computer's version is kept on the {branch} branch of your data repository; the list shows the other."
+                ? $"A file in your data repository was changed on two computers at once and could not be merged. This computer's version is kept on the {branch} branch; the app shows the other."
                 : null);
             Banner = SetupProblem() ?? FailureBanner();
         });
@@ -720,6 +720,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         _outbox.Save(item with { Status = OutboxStatus.Queued, SendAfter = DateTimeOffset.UtcNow, Problem = null, Updated = DateTimeOffset.UtcNow });
         ReloadOutbox();
+        if (OutboxRules.SendsAtOnce(item.Kind))
+        {
+            SendResponsesNow();
+        }
     }
 
     [RelayCommand]
@@ -838,8 +842,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void DeclineEvent(EventItem? e) => Respond(e, "declined");
 
     /// <summary>
-    /// Queues a response behind the undo window. A second press on the same event replaces the
-    /// first while it is still waiting, so only his last choice goes out.
+    /// Sends a response at once (no undo window; OutboxRules.SendsAtOnce). A second press on the
+    /// same event replaces a first that has not gone yet, so only his last choice goes out.
     /// </summary>
     private void Respond(EventItem? e, string response)
     {
@@ -853,10 +857,26 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             _outbox.Delete(waiting.Id);
         }
 
-        var sendAfter = DateTimeOffset.UtcNow.AddSeconds(Math.Max(0, _settings.UndoWindowSeconds));
-        _outbox.Save(OutboxRules.Action(OutboxKind.CalendarResponse, e.EventId, e.CalendarId, response, e.Title, sendAfter, AppInfo.MachineName));
+        _outbox.Save(OutboxRules.Action(OutboxKind.CalendarResponse, e.EventId, e.CalendarId, response, e.Title, DateTimeOffset.UtcNow, AppInfo.MachineName));
         ReloadOutbox();
         Reload();
+        SendResponsesNow();
+    }
+
+    /// <summary>Starts the queued calendar responses now, not at the worker's next tick, a few seconds away.</summary>
+    private void SendResponsesNow()
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await _worker.SendResponsesNowAsync(_stop.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _log.LogError(ex, "Sending a calendar response failed");
+            }
+        });
     }
 
     /// <summary>Marks a thread read in Gmail (a setting), after a reply or Handled.</summary>

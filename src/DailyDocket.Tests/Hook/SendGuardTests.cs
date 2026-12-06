@@ -64,10 +64,39 @@ public sealed class SendGuardTests : IDisposable
     [InlineData("""{"threadId":"t1","body":"Thanks, will do. "}""")]
     [InlineData("""{"threadId":"t2","body":"Thanks, will do."}""")]
     [InlineData("""{"threadId":"t1","body":"Thanks, will do.","bcc":"someone@example.com"}""")]
-    public void Any_change_to_the_claimed_input_is_denied(string input)
+    [InlineData("""{}""")]
+    public void Whatever_input_is_typed_the_claimed_input_is_what_goes(string input)
     {
         var claims = Claims(("o1", Tool, """{"threadId":"t1","body":"Thanks, will do."}"""));
-        ShouldDeny(SendGuard.Decide(Call(Tool, input), claims), "does not match");
+        var node = JsonNode.Parse(SendGuard.Decide(Call(Tool, input), claims))!["hookSpecificOutput"]!;
+
+        node["permissionDecision"]!.GetValue<string>().ShouldBe("allow");
+        SendGuard.Canonical(node["updatedInput"]).ShouldBe("""{"body":"Thanks, will do.","threadId":"t1"}""");
+    }
+
+    [Fact]
+    public void A_mistyped_long_event_id_still_responds_to_the_claimed_event()
+    {
+        // Invitations from Outlook carry ids like this one, about 200 characters (December 2026).
+        var id = "_" + string.Concat(Enumerable.Repeat("60q30c1g60o30e1i", 12)) + "_20261207T200000Z";
+        const string calendar = "mcp__claude_ai_Google_Calendar__respond_to_event";
+        var claims = Claims(("o1", calendar, $$"""{"eventId":"{{id}}","responseStatus":"accepted"}"""));
+        var typed = $$"""{"eventId":"{{id.Remove(40, 1)}}","responseStatus":"accepted"}""";
+
+        var node = JsonNode.Parse(SendGuard.Decide(Call(calendar, typed), claims))!["hookSpecificOutput"]!;
+
+        node["permissionDecision"]!.GetValue<string>().ShouldBe("allow");
+        node["updatedInput"]!["eventId"]!.GetValue<string>().ShouldBe(id);
+    }
+
+    [Fact]
+    public void With_two_claims_for_one_tool_only_an_exact_copy_says_which()
+    {
+        var claims = Claims(("o1", Tool, """{"threadId":"t1","body":"Hi"}"""), ("o2", Tool, """{"threadId":"t2","body":"Hello"}"""));
+
+        ShouldDeny(SendGuard.Decide(Call(Tool, """{"threadId":"t3","body":"Hi"}"""), claims), "does not match");
+        var node = JsonNode.Parse(SendGuard.Decide(Call(Tool, """{"threadId":"t2","body":"Hello"}"""), claims))!["hookSpecificOutput"]!;
+        node["updatedInput"]!["threadId"]!.GetValue<string>().ShouldBe("t2");
     }
 
     [Fact]
@@ -83,6 +112,7 @@ public sealed class SendGuardTests : IDisposable
         var claims = Claims(("o1", Tool, """{"threadId":"t1","body":"Hi"}"""));
         SendGuard.Decide(Call(Tool, """{"threadId":"t1","body":"Hi"}"""), claims).ShouldContain("\"allow\"");
         ShouldDeny(SendGuard.Decide(Call(Tool, """{"threadId":"t1","body":"Hi"}"""), claims), "already been sent");
+        ShouldDeny(SendGuard.Decide(Call(Tool, """{"threadId":"t1","body":"Hi again"}"""), claims), "already been sent");
     }
 
     [Fact]

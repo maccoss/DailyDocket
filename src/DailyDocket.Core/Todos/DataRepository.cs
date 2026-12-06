@@ -178,22 +178,30 @@ public sealed class DataRepository
 
         foreach (var file in Directory.EnumerateFiles(folder, "*.yaml"))
         {
-            try
+            var key = Path.GetFileNameWithoutExtension(file);
+            if (ParseHandled(kind, key, File.ReadAllText(file)) is { } mark)
             {
-                var m = Yaml.Deserialize<HandledFront?>(File.ReadAllText(file));
-                var key = Path.GetFileNameWithoutExtension(file);
-                if (m?.UpTo is { Length: > 0 } upTo)
-                {
-                    marks[key] = new HandledMark(kind, key, upTo, Time(m.At) ?? DateTimeOffset.UnixEpoch, m.Machine ?? "");
-                }
-            }
-            catch (YamlDotNet.Core.YamlException)
-            {
-                // Skipped, as for tasks.
+                marks[key] = mark;
             }
         }
 
         return marks;
+    }
+
+    /// <summary>A Handled mark from its file, or null when it cannot be read (skipped, as for tasks).</summary>
+    internal static HandledMark? ParseHandled(string kind, string key, string text)
+    {
+        try
+        {
+            var m = Yaml.Deserialize<HandledFront?>(text);
+            return m?.UpTo is { Length: > 0 } upTo
+                ? new HandledMark(kind, key, upTo, Time(m.At) ?? DateTimeOffset.UnixEpoch, m.Machine ?? "")
+                : null;
+        }
+        catch (YamlDotNet.Core.YamlException)
+        {
+            return null;
+        }
     }
 
     public void Save(HandledMark mark)

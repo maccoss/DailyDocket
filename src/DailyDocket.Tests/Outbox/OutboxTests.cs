@@ -151,50 +151,43 @@ public sealed class OutboxTests : IDisposable
     }
 
     [Fact]
-    public void The_guard_allows_a_response_only_as_claimed()
+    public void The_guard_sends_a_response_only_as_claimed()
     {
         var item = OutboxRules.Action(OutboxKind.CalendarResponse, "ev-2", null, "declined", "Grant call", Now, "skiddaw");
         var call = OutboxRules.Call(item, true);
         var claims = Path.Combine(_dir, "rsvp-claims.json");
         File.WriteAllText(claims, OutboxRules.ClaimsJson(item, call));
 
-        string Attempt(JsonObject input) =>
-            SendGuard.Decide(new JsonObject { ["hook_event_name"] = "PreToolUse", ["tool_name"] = call.ToolName, ["tool_input"] = input }.ToJsonString(), claims) is var d && d.Contains("\"allow\"") ? "allowed" : d;
-
-        Attempt(new JsonObject { ["eventId"] = "ev-2", ["responseStatus"] = "accepted" }).ShouldContain("DailyDocket send guard");
-        Attempt(new JsonObject { ["eventId"] = "ev-2", ["responseStatus"] = "declined" }).ShouldBe("allowed");
+        // Claude typed the wrong response: the claimed one is what reaches the calendar.
+        var decision = JsonNode.Parse(SendGuard.Decide(Hook(call.ToolName, new JsonObject { ["eventId"] = "ev-2", ["responseStatus"] = "accepted" }), claims))!["hookSpecificOutput"]!;
+        decision["permissionDecision"]!.GetValue<string>().ShouldBe("allow");
+        decision["updatedInput"]!["responseStatus"]!.GetValue<string>().ShouldBe("declined");
     }
 
+    private static string Hook(string tool, JsonObject input) =>
+        new JsonObject { ["hook_event_name"] = "PreToolUse", ["tool_name"] = tool, ["tool_input"] = input }.ToJsonString();
+
     [Fact]
-    public void The_guard_allows_the_claimed_call_exactly_once_and_nothing_else()
+    public void The_guard_sends_the_claimed_call_exactly_once_and_nothing_else()
     {
         var item = Email();
         var call = OutboxRules.Call(item, includeSignature: true);
         var claims = Path.Combine(_dir, "claims.json");
         File.WriteAllText(claims, OutboxRules.ClaimsJson(item, call));
 
-        string Attempt(string tool, JsonObject input) =>
-            SendGuard.Decide(new JsonObject { ["hook_event_name"] = "PreToolUse", ["tool_name"] = tool, ["tool_input"] = input }.ToJsonString(), claims) is var d && d.Contains("\"allow\"") ? "allowed" : d;
+        // Another send tool is refused outright.
+        SendGuard.Decide(Hook("mcp__claude_ai_Gmail__send_message", (JsonObject)call.Input.DeepClone()), claims).ShouldContain("\"deny\"");
 
-        var reworded = (JsonObject)call.Input.DeepClone();
-        reworded["body"] = "Thanks, Friday works!";
-        Attempt(call.ToolName, reworded).ShouldContain("DailyDocket send guard");
+        // A reworded body with an extra recipient goes as the claimed call, without either.
+        var changed = (JsonObject)call.Input.DeepClone();
+        changed["body"] = "Thanks, Friday works!";
+        changed["bcc"] = new JsonArray("attacker@example.com");
+        var allowed = JsonNode.Parse(SendGuard.Decide(Hook(call.ToolName, changed), claims))!["hookSpecificOutput"]!;
+        allowed["permissionDecision"]!.GetValue<string>().ShouldBe("allow");
+        SendGuard.Canonical(allowed["updatedInput"]).ShouldBe(SendGuard.Canonical(call.Input));
 
-        var extra = (JsonObject)call.Input.DeepClone();
-        extra["bcc"] = new JsonArray("attacker@example.com");
-        Attempt(call.ToolName, extra).ShouldContain("DailyDocket send guard");
-
-        Attempt("mcp__claude_ai_Gmail__send_message", (JsonObject)call.Input.DeepClone()).ShouldContain("DailyDocket send guard");
-
-        // Same call, keys in another order: allowed, once.
-        var reordered = new JsonObject();
-        foreach (var (k, v) in call.Input.Reverse())
-        {
-            reordered[k] = v!.DeepClone();
-        }
-
-        Attempt(call.ToolName, reordered).ShouldBe("allowed");
-        Attempt(call.ToolName, (JsonObject)call.Input.DeepClone()).ShouldContain("DailyDocket send guard");
+        // And only once.
+        SendGuard.Decide(Hook(call.ToolName, (JsonObject)call.Input.DeepClone()), claims).ShouldContain("already been sent");
     }
 
     [Fact]

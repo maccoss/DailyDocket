@@ -278,7 +278,7 @@ public sealed class TodoTests : IDisposable
     }
 
     [Fact]
-    public async Task Two_machines_sync_through_the_remote_and_a_conflict_is_set_aside()
+    public async Task Two_machines_sync_through_the_remote_and_an_unmergeable_conflict_is_set_aside()
     {
         var tools = new ToolLocator();
         var runner = new ProcessRunner(tools);
@@ -308,10 +308,14 @@ public sealed class TodoTests : IDisposable
         (await a.SyncAsync("pull")).Ok.ShouldBeTrue();
         repoA.LoadTodos().Select(t => t.Id).ShouldBe(["t1", "t2", "t3"], ignoreOrder: true);
 
-        // The same task changed on both: the later push keeps its version on a set-aside branch.
-        // Only the conflicting task is set aside: the Surface's other offline changes stay on the list.
-        repoA.Save(Task("t1") with { Title = "Pillar's title" });
-        repoB.Save(Task("t1") with { Title = "Surface's title" });
+        // A file no rule merges (the hand-edited config) changed on both: the later push keeps its
+        // version on a set-aside branch. Only that file is set aside: the Surface's other offline
+        // changes stay on the list.
+        WriteFile(a.RepositoryPath, "config/docket.yaml", "owner: pillar\n");
+        (await a.SyncAsync("config")).Ok.ShouldBeTrue();
+        (await b.SyncAsync("pull")).Ok.ShouldBeTrue();
+        WriteFile(a.RepositoryPath, "config/docket.yaml", "owner: pillar, edited\n");
+        WriteFile(b.RepositoryPath, "config/docket.yaml", "owner: surface, edited\n");
         repoB.Save(Task("t9") with { Title = "Added on the Surface offline" });
         repoB.Delete("t3");
         (await a.SyncAsync("edit")).Ok.ShouldBeTrue();
@@ -319,14 +323,100 @@ public sealed class TodoTests : IDisposable
 
         result.Ok.ShouldBeTrue();
         result.SetAside.ShouldNotBeNull().ShouldStartWith("set-aside/surface-");
+        File.ReadAllText(Path.Combine(b.RepositoryPath, "config", "docket.yaml")).ShouldContain("pillar, edited");
         var onB = repoB.LoadTodos();
-        onB.Single(t => t.Id == "t1").Title.ShouldBe("Pillar's title");
         onB.Select(t => t.Id).ShouldContain("t9");
         onB.Select(t => t.Id).ShouldNotContain("t3");
 
         // And those changes reached the remote.
         (await a.SyncAsync("pull")).Ok.ShouldBeTrue();
         repoA.LoadTodos().Select(t => t.Id).ShouldBe(["t1", "t2", "t9"], ignoreOrder: true);
+    }
+
+    [Fact]
+    public async Task A_task_moved_on_one_machine_and_done_on_the_other_keeps_both_without_a_set_aside()
+    {
+        var tools = new ToolLocator();
+        var runner = new ProcessRunner(tools);
+        var bare = Path.Combine(_dir, "remote.git");
+        await new GitClient(runner, tools) { RepositoryPath = _dir }.RequireAsync(["init", "--bare", "--initial-branch=main", bare]);
+        var url = new Uri(bare).AbsoluteUri;
+        var a = new DataSync(runner, tools, Path.Combine(_dir, "a"), "pillar");
+        var b = new DataSync(runner, tools, Path.Combine(_dir, "b"), "surface");
+        (await a.EnsureClonedAsync(url)).ShouldBeNull();
+        await Identify(runner, tools, a.RepositoryPath);
+        var repoA = new DataRepository(a.RepositoryPath);
+        repoA.Save(Task("t1"));
+        repoA.Save(Task("h1"));
+        (await a.SyncAsync("Add tasks")).Ok.ShouldBeTrue();
+        (await b.EnsureClonedAsync(url)).ShouldBeNull();
+        await Identify(runner, tools, b.RepositoryPath);
+        var repoB = new DataRepository(b.RepositoryPath);
+
+        // Each edit rewrites updated and updatedOn, so git alone saw these as a conflict.
+        repoA.Save(Task("t1", rank: 0.5) with { Updated = Now.AddMinutes(1), UpdatedOn = "pillar" });
+        repoB.Save(Task("t1", done: true) with { Updated = Now.AddMinutes(2), UpdatedOn = "surface" });
+        repoA.Save(new HandledMark("email", "th1", "2026-11-22T10:00:00-08:00", Now.AddMinutes(1), "pillar"));
+        repoB.Save(new HandledMark("email", "th1", "2026-11-22T11:00:00-08:00", Now.AddMinutes(3), "surface"));
+        (await a.SyncAsync("move")).Ok.ShouldBeTrue();
+        var result = await b.SyncAsync("done");
+
+        result.Ok.ShouldBeTrue();
+        result.SetAside.ShouldBeNull();
+        var t1 = repoB.LoadTodos().Single(t => t.Id == "t1");
+        t1.Rank.ShouldBe(0.5);
+        t1.Done.ShouldBeTrue();
+        t1.UpdatedOn.ShouldBe("surface");
+        repoB.LoadHandled("email")["th1"].UpTo.ShouldBe("2026-11-22T11:00:00-08:00");
+        (await a.SyncAsync("pull")).Ok.ShouldBeTrue();
+        repoA.LoadTodos().Single(t => t.Id == "t1").ShouldSatisfyAllConditions(t => t.Rank.ShouldBe(0.5), t => t.Done.ShouldBeTrue());
+        (await new GitClient(runner, tools) { RepositoryPath = b.RepositoryPath }.RequireAsync(["branch", "--list", "set-aside/*"])).Trim().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task A_task_changed_on_both_beside_an_unmergeable_file_is_still_merged()
+    {
+        var tools = new ToolLocator();
+        var runner = new ProcessRunner(tools);
+        var bare = Path.Combine(_dir, "remote.git");
+        await new GitClient(runner, tools) { RepositoryPath = _dir }.RequireAsync(["init", "--bare", "--initial-branch=main", bare]);
+        var url = new Uri(bare).AbsoluteUri;
+        var a = new DataSync(runner, tools, Path.Combine(_dir, "a"), "pillar");
+        var b = new DataSync(runner, tools, Path.Combine(_dir, "b"), "surface");
+        (await a.EnsureClonedAsync(url)).ShouldBeNull();
+        await Identify(runner, tools, a.RepositoryPath);
+        var repoA = new DataRepository(a.RepositoryPath);
+        repoA.Save(Task("t1"));
+        WriteFile(a.RepositoryPath, "config/docket.yaml", "owner: pillar\n");
+        (await a.SyncAsync("Add")).Ok.ShouldBeTrue();
+        (await b.EnsureClonedAsync(url)).ShouldBeNull();
+        await Identify(runner, tools, b.RepositoryPath);
+        var repoB = new DataRepository(b.RepositoryPath);
+
+        // One commit each, touching the config and the same task.
+        WriteFile(a.RepositoryPath, "config/docket.yaml", "owner: pillar, edited\n");
+        repoA.Save(Task("t1", rank: 0.5) with { Updated = Now.AddMinutes(1), UpdatedOn = "pillar" });
+        WriteFile(b.RepositoryPath, "config/docket.yaml", "owner: surface, edited\n");
+        repoB.Save(Task("t1", done: true) with { Updated = Now.AddMinutes(2), UpdatedOn = "surface" });
+        (await a.SyncAsync("edit")).Ok.ShouldBeTrue();
+        var result = await b.SyncAsync("edit");
+
+        result.Ok.ShouldBeTrue();
+        var branch = result.SetAside.ShouldNotBeNull();
+        File.ReadAllText(Path.Combine(b.RepositoryPath, "config", "docket.yaml")).ShouldContain("pillar, edited");
+        var t1 = repoB.LoadTodos().Single(t => t.Id == "t1");
+        t1.Rank.ShouldBe(0.5);
+        t1.Done.ShouldBeTrue();
+
+        // The set-aside branch holds this machine's whole version, config included.
+        (await new GitClient(runner, tools) { RepositoryPath = b.RepositoryPath }.RequireAsync(["show", $"{branch}:config/docket.yaml"])).ShouldContain("surface, edited");
+    }
+
+    private static void WriteFile(string root, string file, string text)
+    {
+        var path = Path.Combine(root, file);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, text);
     }
 
     [Fact]

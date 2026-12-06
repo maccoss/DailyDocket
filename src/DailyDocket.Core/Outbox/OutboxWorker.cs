@@ -20,13 +20,17 @@ public interface IOutboxStore
 }
 
 /// <summary>
-/// Sends queued items, one at a time, once their undo window has passed and the network is up.
+/// Sends queued items once their undo window has passed and the network is up: messages one at a
+/// time, and calendar responses in a lane of their own.
 /// </summary>
 /// <remarks>
 /// Nothing reaches here that Mike did not send: an item enters Queued only from his Send button.
 /// Each send is a fresh read (Held if the conversation moved on) and then one guarded call. An item
 /// found in Sending at startup was interrupted (the machine slept, the app closed): it is never
 /// resent blindly, but held for Mike to check.
+/// <para>A response to an invitation has its own lane so it goes the moment he presses Accept: in
+/// one lane it waited behind a reply's two runs (December 2026, Mike: "the only delay should be in
+/// sending emails").</para>
 /// </remarks>
 public sealed class OutboxWorker
 {
@@ -34,7 +38,8 @@ public sealed class OutboxWorker
     private readonly JobRunner _runner;
     private readonly Func<(string Model, bool IncludeSignature, string Machine)> _settings;
     private readonly ILogger _log;
-    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly Lane _messages = new(k => !OutboxRules.SendsAtOnce(k));
+    private readonly Lane _responses = new(OutboxRules.SendsAtOnce);
 
     public OutboxWorker(IOutboxStore store, JobRunner runner, Func<(string Model, bool IncludeSignature, string Machine)> settings, ILogger<OutboxWorker>? log = null)
     {
@@ -68,15 +73,24 @@ public sealed class OutboxWorker
     }
 
     /// <summary>Checks the queue every few seconds until canceled.</summary>
+    /// <remarks>
+    /// Each lane has its own timer: with one loop awaiting both, a reply's two runs held up the
+    /// next tick, and with it any calendar response queued meanwhile (code review, December 2026).
+    /// </remarks>
     public async Task RunAsync(CancellationToken cancellationToken)
     {
         RecoverInterrupted();
+        await Task.WhenAll(LoopAsync(_messages, cancellationToken), LoopAsync(_responses, cancellationToken)).ConfigureAwait(false);
+    }
+
+    private async Task LoopAsync(Lane lane, CancellationToken cancellationToken)
+    {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
         while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
         {
             try
             {
-                await SendDueAsync(cancellationToken).ConfigureAwait(false);
+                await SendDueAsync(lane, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
@@ -85,30 +99,63 @@ public sealed class OutboxWorker
         }
     }
 
-    /// <summary>Sends every item whose undo window has passed.</summary>
-    public async Task SendDueAsync(CancellationToken cancellationToken = default)
-    {
-        if (!NetworkInterface.GetIsNetworkAvailable() || !await _gate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
-        {
-            return;
-        }
+    /// <summary>Sends every item whose undo window has passed, in both lanes at once.</summary>
+    public Task SendDueAsync(CancellationToken cancellationToken = default) => Task.WhenAll(
+        SendDueAsync(_messages, cancellationToken),
+        SendDueAsync(_responses, cancellationToken));
 
-        try
+    /// <summary>
+    /// Sends the due calendar responses now, rather than at the next tick. Called when Mike presses
+    /// Accept, Maybe or Decline, or Send again on a response.
+    /// </summary>
+    public Task SendResponsesNowAsync(CancellationToken cancellationToken = default) =>
+        SendDueAsync(_responses, cancellationToken);
+
+    /// <summary>
+    /// Sends the lane's due items. A call that finds the lane busy leaves it a note (Pending) and
+    /// returns; the call holding the lane looks again before it lets go, so an item queued while
+    /// another was sending goes right after it, not at a later tick.
+    /// </summary>
+    private async Task SendDueAsync(Lane lane, CancellationToken cancellationToken)
+    {
+        Interlocked.Exchange(ref lane.Pending, 1);
+
+        // The check comes after the finally's Release: a note left while this call held the lane is
+        // seen here, and one left after the release finds the lane free and takes it itself.
+        while (Volatile.Read(ref lane.Pending) == 1
+            && NetworkInterface.GetIsNetworkAvailable()
+            && await lane.Gate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
         {
-            var now = DateTimeOffset.UtcNow;
-            foreach (var item in _store.WithStatus(OutboxStatus.Queued).Where(i => i.SendAfter <= now).OrderBy(i => i.SendAfter))
+            try
             {
-                // Reread: Undo may have pulled it back since the list was taken.
-                if (_store.Get(item.Id) is { Status: OutboxStatus.Queued } current)
+                Interlocked.Exchange(ref lane.Pending, 0);
+                var now = DateTimeOffset.UtcNow;
+                foreach (var item in _store.WithStatus(OutboxStatus.Queued).Where(i => lane.Includes(i.Kind) && i.SendAfter <= now).OrderBy(i => i.SendAfter))
                 {
-                    await SendAsync(current, cancellationToken).ConfigureAwait(false);
+                    // Reread: Undo, or a newer choice of response, may have pulled it back since the
+                    // list was taken.
+                    if (_store.Get(item.Id) is { Status: OutboxStatus.Queued } current)
+                    {
+                        await SendAsync(current, cancellationToken).ConfigureAwait(false);
+                    }
                 }
             }
+            finally
+            {
+                lane.Gate.Release();
+            }
         }
-        finally
-        {
-            _gate.Release();
-        }
+    }
+
+    /// <summary>One queue the worker sends from, one item at a time.</summary>
+    private sealed class Lane(Func<OutboxKind, bool> includes)
+    {
+        public readonly SemaphoreSlim Gate = new(1, 1);
+
+        public readonly Func<OutboxKind, bool> Includes = includes;
+
+        /// <summary>1 when someone asked the lane to look at the queue since it last did.</summary>
+        public int Pending;
     }
 
     internal async Task SendAsync(OutboxItem item, CancellationToken cancellationToken)
