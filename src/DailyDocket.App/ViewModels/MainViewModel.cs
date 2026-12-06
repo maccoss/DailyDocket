@@ -720,6 +720,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         _outbox.Save(item with { Status = OutboxStatus.Queued, SendAfter = DateTimeOffset.UtcNow, Problem = null, Updated = DateTimeOffset.UtcNow });
         ReloadOutbox();
+        if (OutboxRules.SendsAtOnce(item.Kind))
+        {
+            SendResponsesNow();
+        }
     }
 
     [RelayCommand]
@@ -856,8 +860,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _outbox.Save(OutboxRules.Action(OutboxKind.CalendarResponse, e.EventId, e.CalendarId, response, e.Title, DateTimeOffset.UtcNow, AppInfo.MachineName));
         ReloadOutbox();
         Reload();
+        SendResponsesNow();
+    }
 
-        // Not left for the worker's next tick, a few seconds away.
+    /// <summary>Starts the queued calendar responses now, not at the worker's next tick, a few seconds away.</summary>
+    private void SendResponsesNow()
+    {
         _ = Task.Run(async () =>
         {
             try

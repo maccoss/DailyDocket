@@ -7,7 +7,7 @@ public sealed class RepositoryMergeTests
     private static readonly DateTimeOffset Now = new(2026, 12, 5, 9, 0, 0, TimeSpan.FromHours(-8));
 
     private static TodoItem Common() =>
-        new("t1", "Review the PRM manuscript", "Check figure 3.", new DateOnly(2026, 12, 9), ["godig"], 1, false, null, Now.AddDays(-1), null, Now, "skiddaw");
+        new("t1", "Review the assay draft", "Check figure 3.", new DateOnly(2026, 12, 9), ["project-a"], 1, false, null, Now.AddDays(-1), null, Now, "skiddaw");
 
     private static string Text(TodoItem t) => DataRepository.Format(t);
 
@@ -19,7 +19,7 @@ public sealed class RepositoryMergeTests
     {
         var c = Common();
         var remote = c with { Rank = 0.5, Updated = Now.AddMinutes(1), UpdatedOn = "skiddaw" };
-        var local = c with { Done = true, DoneAt = Now.AddMinutes(2), Due = null, Updated = Now.AddMinutes(2), UpdatedOn = "gable" };
+        var local = c with { Done = true, DoneAt = Now.AddMinutes(2), Due = null, Updated = Now.AddMinutes(2), UpdatedOn = "pillar" };
 
         var m = Merged(c, remote, local);
 
@@ -28,20 +28,20 @@ public sealed class RepositoryMergeTests
         m.DoneAt.ShouldBe(Now.AddMinutes(2));
         m.Due.ShouldBeNull();
         m.Updated.ShouldBe(Now.AddMinutes(2));
-        m.UpdatedOn.ShouldBe("gable");
+        m.UpdatedOn.ShouldBe("pillar");
     }
 
     [Fact]
     public void The_same_field_changed_on_both_takes_the_later_edit()
     {
         var c = Common();
-        var remote = c with { Title = "Remote title", Tags = ["godig", "paper"], Updated = Now.AddMinutes(5), UpdatedOn = "skiddaw" };
-        var local = c with { Title = "Local title", Tags = ["godig"], Rank = 3, Updated = Now.AddMinutes(1), UpdatedOn = "gable" };
+        var remote = c with { Title = "Remote title", Tags = ["project-a", "paper"], Updated = Now.AddMinutes(5), UpdatedOn = "skiddaw" };
+        var local = c with { Title = "Local title", Tags = ["project-a"], Rank = 3, Updated = Now.AddMinutes(1), UpdatedOn = "pillar" };
 
         var m = Merged(c, remote, local);
 
         m.Title.ShouldBe("Remote title");
-        m.Tags.ShouldBe(["godig", "paper"]);
+        m.Tags.ShouldBe(["project-a", "paper"]);
         m.Rank.ShouldBe(3);
     }
 
@@ -49,14 +49,14 @@ public sealed class RepositoryMergeTests
     public void Notes_changed_differently_on_both_keep_both_texts()
     {
         var c = Common();
-        var remote = c with { Notes = "Ask Nick about the CVs.", Updated = Now.AddMinutes(1), UpdatedOn = "skiddaw" };
-        var local = c with { Notes = "Send to Gennifer by Friday.", Updated = Now.AddMinutes(2), UpdatedOn = "gable" };
+        var remote = c with { Notes = "Ask Sam about the controls.", Updated = Now.AddMinutes(1), UpdatedOn = "skiddaw" };
+        var local = c with { Notes = "Send to Pat by Friday.", Updated = Now.AddMinutes(2), UpdatedOn = "pillar" };
 
         var notes = Merged(c, remote, local).Notes;
 
-        notes.ShouldStartWith("Send to Gennifer by Friday.");
+        notes.ShouldStartWith("Send to Pat by Friday.");
         notes.ShouldContain("(Also written on skiddaw:)");
-        notes.ShouldEndWith("Ask Nick about the CVs.");
+        notes.ShouldEndWith("Ask Sam about the controls.");
     }
 
     [Fact]
@@ -86,10 +86,35 @@ public sealed class RepositoryMergeTests
     }
 
     [Fact]
+    public void An_unreadable_task_is_not_kept_over_a_deletion()
+    {
+        // Kept, it would be skipped on loading: the task would vanish with no banner.
+        RepositoryMerge.Merge("todos/t1.md", Text(Common()), null, "not front matter").ShouldBeNull();
+    }
+
+    [Fact]
+    public void An_unreadable_common_version_is_not_merged()
+    {
+        var c = Common();
+        RepositoryMerge.Merge("todos/t1.md", "not front matter", Text(c with { Rank = 0.5 }), Text(c with { Done = true })).ShouldBeNull();
+    }
+
+    [Fact]
+    public void Only_a_readable_handled_mark_is_chosen()
+    {
+        const string valid = "upTo: \"1764950000.000100\"\nat: 2026-12-05T09:00:00-08:00\nmachine: skiddaw\n";
+        const string noUpTo = "at: 2026-12-05T10:00:00-08:00\nmachine: pillar\n";
+
+        RepositoryMerge.Merge("handled/slack/C1~main.yaml", null, valid, noUpTo)!.Text.ShouldBe(valid);
+        RepositoryMerge.Merge("handled/slack/C1~main.yaml", null, noUpTo, noUpTo).ShouldBeNull();
+        RepositoryMerge.Merge("handled/slack/C1~main.yaml", valid, null, noUpTo).ShouldBeNull();
+    }
+
+    [Fact]
     public void A_conversation_marked_handled_on_both_keeps_the_later_mark()
     {
         const string earlier = "upTo: \"1764950000.000100\"\nat: 2026-12-05T09:00:00-08:00\nmachine: skiddaw\n";
-        const string later = "upTo: \"1764950900.000200\"\nat: 2026-12-05T09:15:00-08:00\nmachine: gable\n";
+        const string later = "upTo: \"1764950900.000200\"\nat: 2026-12-05T09:15:00-08:00\nmachine: pillar\n";
 
         RepositoryMerge.Merge("handled/slack/C1~main.yaml", null, earlier, later)!.Text.ShouldBe(later);
         RepositoryMerge.Merge("handled/slack/C1~main.yaml", null, later, earlier)!.Text.ShouldBe(later);

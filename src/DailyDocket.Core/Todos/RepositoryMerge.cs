@@ -1,4 +1,3 @@
-using System.Globalization;
 
 namespace DailyDocket.Core.Todos;
 
@@ -34,8 +33,10 @@ public static class RepositoryMerge
     }
 
     /// <summary>
-    /// The merged file, or null when it cannot be merged (a file hand-edited into something
-    /// unreadable), which leaves the caller to set it aside as before.
+    /// The merged file, or null when it cannot be merged (a version hand-edited into something the
+    /// app cannot read), which leaves the caller to set this machine's version aside. A file the
+    /// app would skip on loading is never the result: it would vanish from the list with no
+    /// banner (code review, December 2026).
     /// </summary>
     /// <param name="path">The file's path in the repository, with forward slashes.</param>
     /// <param name="common">The version both started from; null when both added it.</param>
@@ -43,17 +44,25 @@ public static class RepositoryMerge
     /// <param name="local">This computer's version; null when it was deleted here.</param>
     public static Result? Merge(string path, string? common, string? remote, string? local)
     {
+        var p = path.Replace('\\', '/');
+        var todo = p.StartsWith("todos/", StringComparison.Ordinal);
+        var name = Path.GetFileNameWithoutExtension(p);
+
         // Deleted on one side and changed on the other: the changed one stays. Deleting it again
         // costs a click; losing an edit made on the other computer cannot be undone.
         if (remote is null || local is null)
         {
-            return remote is null && local is null ? new Result(null) : new Result(remote ?? local);
+            if (remote is null && local is null)
+            {
+                return new Result(null);
+            }
+
+            var kept = remote ?? local!;
+            var readable = todo ? DataRepository.Parse(name, kept) is not null : HandledAt(kept) is not null;
+            return readable ? new Result(kept) : null;
         }
 
-        var p = path.Replace('\\', '/');
-        return p.StartsWith("todos/", StringComparison.Ordinal)
-            ? MergeTodo(Path.GetFileNameWithoutExtension(p), common, remote, local)
-            : MergeHandled(remote, local);
+        return todo ? MergeTodo(name, common, remote, local) : MergeHandled(remote, local);
     }
 
     private static Result? MergeTodo(string id, string? commonText, string remoteText, string localText)
@@ -64,8 +73,15 @@ public static class RepositoryMerge
         }
 
         // With no common version (both added the same id, which new ids make all but impossible),
-        // every field differs and the later edit takes each.
-        var c = commonText is null ? null : DataRepository.Parse(id, commonText);
+        // every field differs and the later edit takes each. A common version that cannot be read
+        // is another matter: without it a change made on one side only would look like a clash and
+        // could lose to the other side's unchanged value, so the file is not merged.
+        TodoItem? c = null;
+        if (commonText is not null && (c = DataRepository.Parse(id, commonText)) is null)
+        {
+            return null;
+        }
+
         var localLater = l.Updated > r.Updated;
         var later = localLater ? l : r;
 
@@ -149,24 +165,21 @@ public static class RepositoryMerge
 
     /// <summary>
     /// A conversation marked Handled on both computers: the mark made later stands. Either is a
-    /// Handled mark; the later one covers what he had seen most recently.
+    /// Handled mark; the later one covers what he had seen most recently. Only a mark the app can
+    /// read is chosen: one it would skip on loading would quietly unmark the conversation.
     /// </summary>
-    private static Result MergeHandled(string remote, string local) =>
-        new(At(local) > At(remote) ? local : remote);
-
-    private static DateTimeOffset At(string text)
-    {
-        foreach (var line in text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'))
+    private static Result? MergeHandled(string remote, string local) =>
+        (HandledAt(remote), HandledAt(local)) switch
         {
-            if (line.StartsWith("at:", StringComparison.Ordinal)
-                && DateTimeOffset.TryParse(line[3..].Trim().Trim('"'), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var at))
-            {
-                return at;
-            }
-        }
+            (null, null) => null,
+            (null, _) => new Result(local),
+            (_, null) => new Result(remote),
+            var (r, l) => new Result(l > r ? local : remote),
+        };
 
-        return DateTimeOffset.MinValue;
-    }
+    /// <summary>When a Handled mark was made, or null when the app cannot read the mark.</summary>
+    private static DateTimeOffset? HandledAt(string text) =>
+        DataRepository.ParseHandled("", "", text.Replace("\r\n", "\n", StringComparison.Ordinal))?.At;
 
     private sealed class TagsComparer : IEqualityComparer<IReadOnlyList<string>>
     {

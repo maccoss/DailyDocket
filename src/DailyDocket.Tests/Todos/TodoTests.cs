@@ -373,6 +373,45 @@ public sealed class TodoTests : IDisposable
         (await new GitClient(runner, tools) { RepositoryPath = b.RepositoryPath }.RequireAsync(["branch", "--list", "set-aside/*"])).Trim().ShouldBeEmpty();
     }
 
+    [Fact]
+    public async Task A_task_changed_on_both_beside_an_unmergeable_file_is_still_merged()
+    {
+        var tools = new ToolLocator();
+        var runner = new ProcessRunner(tools);
+        var bare = Path.Combine(_dir, "remote.git");
+        await new GitClient(runner, tools) { RepositoryPath = _dir }.RequireAsync(["init", "--bare", "--initial-branch=main", bare]);
+        var url = new Uri(bare).AbsoluteUri;
+        var a = new DataSync(runner, tools, Path.Combine(_dir, "a"), "pillar");
+        var b = new DataSync(runner, tools, Path.Combine(_dir, "b"), "surface");
+        (await a.EnsureClonedAsync(url)).ShouldBeNull();
+        await Identify(runner, tools, a.RepositoryPath);
+        var repoA = new DataRepository(a.RepositoryPath);
+        repoA.Save(Task("t1"));
+        WriteFile(a.RepositoryPath, "config/docket.yaml", "owner: pillar\n");
+        (await a.SyncAsync("Add")).Ok.ShouldBeTrue();
+        (await b.EnsureClonedAsync(url)).ShouldBeNull();
+        await Identify(runner, tools, b.RepositoryPath);
+        var repoB = new DataRepository(b.RepositoryPath);
+
+        // One commit each, touching the config and the same task.
+        WriteFile(a.RepositoryPath, "config/docket.yaml", "owner: pillar, edited\n");
+        repoA.Save(Task("t1", rank: 0.5) with { Updated = Now.AddMinutes(1), UpdatedOn = "pillar" });
+        WriteFile(b.RepositoryPath, "config/docket.yaml", "owner: surface, edited\n");
+        repoB.Save(Task("t1", done: true) with { Updated = Now.AddMinutes(2), UpdatedOn = "surface" });
+        (await a.SyncAsync("edit")).Ok.ShouldBeTrue();
+        var result = await b.SyncAsync("edit");
+
+        result.Ok.ShouldBeTrue();
+        var branch = result.SetAside.ShouldNotBeNull();
+        File.ReadAllText(Path.Combine(b.RepositoryPath, "config", "docket.yaml")).ShouldContain("pillar, edited");
+        var t1 = repoB.LoadTodos().Single(t => t.Id == "t1");
+        t1.Rank.ShouldBe(0.5);
+        t1.Done.ShouldBeTrue();
+
+        // The set-aside branch holds this machine's whole version, config included.
+        (await new GitClient(runner, tools) { RepositoryPath = b.RepositoryPath }.RequireAsync(["show", $"{branch}:config/docket.yaml"])).ShouldContain("surface, edited");
+    }
+
     private static void WriteFile(string root, string file, string text)
     {
         var path = Path.Combine(root, file);
