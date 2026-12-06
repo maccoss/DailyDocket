@@ -70,6 +70,24 @@ public sealed class RepositoryMergeTests
     }
 
     [Fact]
+    public void Notes_that_only_share_words_keep_both_instructions()
+    {
+        // "send the draft." is inside "Do not send the draft.", but they say opposite things.
+        var c = Common() with { Notes = "Review the draft." };
+        var remote = c with { Notes = "Do not send the draft.", Updated = Now.AddMinutes(1), UpdatedOn = "skiddaw" };
+        var local = c with { Notes = "send the draft.", Updated = Now.AddMinutes(2), UpdatedOn = "pillar" };
+
+        Merged(c, remote, local).Notes.ShouldBe("send the draft.\n\n(Also written on skiddaw:)\nDo not send the draft.");
+    }
+
+    [Theory]
+    [InlineData("a\nb\nc", "b\nc", true)]
+    [InlineData("a\nb\nc", "a\nc", false)]
+    [InlineData("Do not send the draft.", "send the draft.", false)]
+    public void Notes_hold_another_only_by_whole_lines_together(string whole, string part, bool holds) =>
+        RepositoryMerge.HoldsLines(whole, part).ShouldBe(holds);
+
+    [Fact]
     public void Deleted_on_one_side_and_edited_on_the_other_keeps_the_edit()
     {
         var c = Text(Common());

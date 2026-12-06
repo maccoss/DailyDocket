@@ -230,23 +230,17 @@ public sealed class DataSync
                 || (await _git.RunAsync(["rebase", "origin/main"], cancellationToken).ConfigureAwait(false)).Succeeded;
             if (!rebased)
             {
-                var (resolved, unmerged) = await ResolveConflictsAsync(cancellationToken).ConfigureAwait(false);
-                rebased = resolved;
-                if (resolved && unmerged > 0)
-                {
-                    // Main took the remote's copy of the files that could not be merged; this
-                    // machine's whole version, as it was before the rebase, is kept beside it.
-                    setAside = SetAsideName();
-                    await _git.RequireAsync(["branch", setAside, before], cancellationToken).ConfigureAwait(false);
-                    _log.LogWarning("Data sync conflict; this machine's version of {Count} files kept on {Branch}", unmerged, setAside);
-                }
+                (rebased, setAside) = await ResolveConflictsAsync(before, cancellationToken).ConfigureAwait(false);
             }
 
             if (!rebased)
             {
                 await _git.RunAsync(["rebase", "--abort"], cancellationToken).ConfigureAwait(false);
-                setAside = SetAsideName();
-                await _git.RequireAsync(["branch", setAside], cancellationToken).ConfigureAwait(false);
+
+                // After the abort main is still this machine's version, so a failure here loses
+                // nothing: the sync stops with a problem and the next one tries again.
+                setAside = await TrySetAsideAsync(null, cancellationToken).ConfigureAwait(false)
+                    ?? throw new GitException("This computer's version could not be kept on a set-aside branch, so nothing was changed.");
                 var kept = await KeepNonConflictingAsync(setAside, cancellationToken).ConfigureAwait(false);
                 _log.LogWarning("Data sync conflict; this machine's version of the conflicting files kept on {Branch}, {Kept} other changes replayed", setAside, kept);
             }
@@ -281,9 +275,11 @@ public sealed class DataSync
     /// While a rebase is stopped on conflicts, settles every conflicting file and carries on, as
     /// often as the rebase stops: files in <see cref="SharedFolders"/> take the remote's copy,
     /// to-dos and Handled marks are merged (<see cref="RepositoryMerge"/>), and any other file (the
-    /// hand-edited config, a task that cannot be read) also takes the remote's copy and is counted
-    /// in Unmerged, so the caller keeps this machine's version on a set-aside branch. Resolved is
-    /// false when the rebase failed without stopping on a conflict, or never finished.
+    /// hand-edited config, a task that cannot be read) also takes the remote's copy, once this
+    /// machine's version, as it was before the rebase (<paramref name="before"/>), is safe on a
+    /// set-aside branch (returned as SetAside). Resolved is false, with the rebase still stopped
+    /// for the caller to abort, when the rebase failed without stopping on a conflict, never
+    /// finished, or the set-aside branch could not be made.
     /// </summary>
     /// <remarks>
     /// <para>The remote's copy is the one already pushed, so taking it matches "the first judgment
@@ -293,15 +289,18 @@ public sealed class DataSync
     /// <para>Each file is settled on its own: when one unmergeable file aborted the whole rebase,
     /// a task changed on both sides in the same sync was set aside too instead of merged (code
     /// review, December 2026).</para>
+    /// <para>The branch is made before the first file takes the remote's copy, not after the
+    /// rebase: a branch that failed afterward left this machine's edit only in git's reflog, with
+    /// nothing in the next sync to bring it back (code review, December 2026).</para>
     /// </remarks>
-    private async Task<(bool Resolved, int Unmerged)> ResolveConflictsAsync(CancellationToken cancellationToken)
+    private async Task<(bool Resolved, string? SetAside)> ResolveConflictsAsync(string before, CancellationToken cancellationToken)
     {
         if (!_git.RebaseInProgress())
         {
-            return (false, 0); // the rebase failed without stopping on a conflict: nothing to resolve
+            return (false, null); // the rebase failed without stopping on a conflict: nothing to resolve
         }
 
-        var unmerged = 0;
+        string? setAside = null;
 
         // A rebase stops at most once per replayed commit; the cap only guards against a loop.
         for (var round = 0; round < 200 && _git.RebaseInProgress(); round++)
@@ -311,7 +310,7 @@ public sealed class DataSync
                 .ToList();
             if (conflicted.Count == 0)
             {
-                return (false, unmerged); // stopped for some other reason: not ours to settle
+                return (false, setAside); // stopped for some other reason: not ours to settle
             }
 
             int merged = 0, shared = 0, kept = 0;
@@ -321,6 +320,17 @@ public sealed class DataSync
                 {
                     merged++;
                     continue;
+                }
+
+                if (!IsShared(file) && setAside is null)
+                {
+                    setAside = await TrySetAsideAsync(before, cancellationToken).ConfigureAwait(false);
+                    if (setAside is null)
+                    {
+                        return (false, null);
+                    }
+
+                    _log.LogWarning("Data sync conflict; this machine's version kept on {Branch}", setAside);
                 }
 
                 await TakeRemoteAsync(file, cancellationToken).ConfigureAwait(false);
@@ -334,7 +344,6 @@ public sealed class DataSync
                 }
             }
 
-            unmerged += kept;
             if (merged > 0)
             {
                 _log.LogInformation("Data sync: merged {Count} to-dos or Handled marks changed on both computers", merged);
@@ -356,11 +365,11 @@ public sealed class DataSync
             var next = await _git.RunAsync(nothingLeft ? ["rebase", "--skip"] : ["rebase", "--continue"], cancellationToken).ConfigureAwait(false);
             if (next.Succeeded && !_git.RebaseInProgress())
             {
-                return (true, unmerged);
+                return (true, setAside);
             }
         }
 
-        return (!_git.RebaseInProgress(), unmerged);
+        return (!_git.RebaseInProgress(), setAside);
     }
 
     /// <summary>
@@ -412,7 +421,28 @@ public sealed class DataSync
         }
     }
 
-    private string SetAsideName() => $"set-aside/{_machine}-{DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}";
+    /// <summary>
+    /// Makes a set-aside branch at <paramref name="at"/> (HEAD when null), with a name no branch
+    /// has yet: two conflicts in one second would otherwise ask for the same name. Null when git
+    /// would not make it.
+    /// </summary>
+    private async Task<string?> TrySetAsideAsync(string? at, CancellationToken cancellationToken)
+    {
+        var name = $"set-aside/{_machine}-{DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}";
+        for (var n = 1; n <= 20; n++)
+        {
+            var candidate = n == 1 ? name : $"{name}-{n}";
+            if ((await _git.RunAsync(["rev-parse", "--verify", "--quiet", $"refs/heads/{candidate}"], cancellationToken).ConfigureAwait(false)).Succeeded)
+            {
+                continue;
+            }
+
+            var made = await _git.RunAsync(at is null ? ["branch", candidate] : ["branch", candidate, at], cancellationToken).ConfigureAwait(false);
+            return made.Succeeded ? candidate : null;
+        }
+
+        return null;
+    }
 
     /// <summary>One stage of a conflicted file during a rebase, or null when that side has none.</summary>
     private async Task<string?> StageAsync(int stage, string file, CancellationToken cancellationToken)

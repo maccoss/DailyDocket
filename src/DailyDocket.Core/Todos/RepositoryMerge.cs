@@ -122,9 +122,15 @@ public static class RepositoryMerge
 
     /// <summary>
     /// Notes changed differently on both computers: neither text is dropped. When one already
-    /// contains the other (a line added at the end), it is the merged text; otherwise the later
-    /// edit's notes come first and the other's follow, under a line naming its computer.
+    /// holds every line of the other, in order and whole (a line added at the end), it is the
+    /// merged text; otherwise the later edit's notes come first and the other's follow, under a
+    /// line naming its computer.
     /// </summary>
+    /// <remarks>
+    /// Whole lines, not substrings: "send the draft." is inside "Do not send the draft.", and
+    /// matching text would have kept one instruction and dropped its opposite (code review,
+    /// December 2026).
+    /// </remarks>
     private static string MergeNotes(string? common, TodoItem r, TodoItem l, bool localLater)
     {
         var rn = r.Notes.Trim();
@@ -148,12 +154,12 @@ public static class RepositoryMerge
             }
         }
 
-        if (ln.Length == 0 || rn.Contains(ln, StringComparison.Ordinal))
+        if (ln.Length == 0 || HoldsLines(rn, ln))
         {
             return rn;
         }
 
-        if (rn.Length == 0 || ln.Contains(rn, StringComparison.Ordinal))
+        if (rn.Length == 0 || HoldsLines(ln, rn))
         {
             return ln;
         }
@@ -161,6 +167,24 @@ public static class RepositoryMerge
         var (first, second) = localLater ? (l, r) : (r, l);
         var machine = second.UpdatedOn.Length > 0 ? second.UpdatedOn : "the other computer";
         return $"{first.Notes.Trim()}\n\n(Also written on {machine}:)\n{second.Notes.Trim()}";
+    }
+
+    /// <summary>Whether <paramref name="whole"/> has every line of <paramref name="part"/>, together and in order.</summary>
+    internal static bool HoldsLines(string whole, string part)
+    {
+        static string[] Lines(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').Select(x => x.TrimEnd()).ToArray();
+
+        var w = Lines(whole);
+        var p = Lines(part);
+        for (var start = 0; start + p.Length <= w.Length; start++)
+        {
+            if (w.AsSpan(start, p.Length).SequenceEqual(p))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
