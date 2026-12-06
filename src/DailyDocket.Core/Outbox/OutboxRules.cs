@@ -117,6 +117,13 @@ public static partial class OutboxRules
     /// </summary>
     public static bool NeedsPreCheck(OutboxKind kind) => kind is OutboxKind.EmailReply or OutboxKind.SlackReply;
 
+    /// <summary>
+    /// A response to an invitation: no undo window and its own lane in the worker, so it goes as soon
+    /// as he presses the button. Pressing another choice sends that one too, so nothing is lost by
+    /// not waiting; a reply is text, and the window is there to catch a mistake in it.
+    /// </summary>
+    public static bool SendsAtOnce(OutboxKind kind) => kind == OutboxKind.CalendarResponse;
+
     /// <summary>Background items Mike did not write (marking read): not shown under the conversation.</summary>
     public static bool IsHousekeeping(OutboxKind kind) => kind == OutboxKind.EmailMarkRead;
 

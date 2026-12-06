@@ -230,7 +230,7 @@
                                                                     </Button.Visibility>
                                                                 </Button>
                                                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Visibility="{Binding CanRespond, Converter={StaticResource BoolToVisibility}}">
-                                                                    <Button Content="Accept" Style="{StaticResource OpenButton}" Margin="0,0,4,0" ToolTip="Accept (you can undo for a minute)"
+                                                                    <Button Content="Accept" Style="{StaticResource OpenButton}" Margin="0,0,4,0" ToolTip="Accept"
                                                                             Command="{Binding DataContext.AcceptEventCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" />
                                                                     <Button Content="Maybe" Style="{StaticResource OpenButton}" Margin="0,0,4,0" ToolTip="Tentative"
                                                                             Command="{Binding DataContext.TentativeEventCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" />

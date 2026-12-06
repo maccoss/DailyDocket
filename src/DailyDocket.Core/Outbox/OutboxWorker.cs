@@ -20,13 +20,17 @@ public interface IOutboxStore
 }
 
 /// <summary>
-/// Sends queued items, one at a time, once their undo window has passed and the network is up.
+/// Sends queued items once their undo window has passed and the network is up: messages one at a
+/// time, and calendar responses in a lane of their own.
 /// </summary>
 /// <remarks>
 /// Nothing reaches here that Mike did not send: an item enters Queued only from his Send button.
 /// Each send is a fresh read (Held if the conversation moved on) and then one guarded call. An item
 /// found in Sending at startup was interrupted (the machine slept, the app closed): it is never
 /// resent blindly, but held for Mike to check.
+/// <para>A response to an invitation has its own lane so it goes the moment he presses Accept: in
+/// one lane it waited behind a reply's two runs (December 2026, Mike: "the only delay should be in
+/// sending emails").</para>
 /// </remarks>
 public sealed class OutboxWorker
 {
@@ -34,7 +38,8 @@ public sealed class OutboxWorker
     private readonly JobRunner _runner;
     private readonly Func<(string Model, bool IncludeSignature, string Machine)> _settings;
     private readonly ILogger _log;
-    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly SemaphoreSlim _messages = new(1, 1);
+    private readonly SemaphoreSlim _responses = new(1, 1);
 
     public OutboxWorker(IOutboxStore store, JobRunner runner, Func<(string Model, bool IncludeSignature, string Machine)> settings, ILogger<OutboxWorker>? log = null)
     {
@@ -85,10 +90,21 @@ public sealed class OutboxWorker
         }
     }
 
-    /// <summary>Sends every item whose undo window has passed.</summary>
-    public async Task SendDueAsync(CancellationToken cancellationToken = default)
+    /// <summary>Sends every item whose undo window has passed, in both lanes at once.</summary>
+    public Task SendDueAsync(CancellationToken cancellationToken = default) => Task.WhenAll(
+        SendDueAsync(_messages, k => !OutboxRules.SendsAtOnce(k), cancellationToken),
+        SendDueAsync(_responses, OutboxRules.SendsAtOnce, cancellationToken));
+
+    /// <summary>
+    /// Sends the due calendar responses now, rather than at the next tick. Called when Mike presses
+    /// Accept, Maybe or Decline.
+    /// </summary>
+    public Task SendResponsesNowAsync(CancellationToken cancellationToken = default) =>
+        SendDueAsync(_responses, OutboxRules.SendsAtOnce, cancellationToken);
+
+    private async Task SendDueAsync(SemaphoreSlim lane, Func<OutboxKind, bool> inLane, CancellationToken cancellationToken)
     {
-        if (!NetworkInterface.GetIsNetworkAvailable() || !await _gate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
+        if (!NetworkInterface.GetIsNetworkAvailable() || !await lane.WaitAsync(0, cancellationToken).ConfigureAwait(false))
         {
             return;
         }
@@ -96,7 +112,7 @@ public sealed class OutboxWorker
         try
         {
             var now = DateTimeOffset.UtcNow;
-            foreach (var item in _store.WithStatus(OutboxStatus.Queued).Where(i => i.SendAfter <= now).OrderBy(i => i.SendAfter))
+            foreach (var item in _store.WithStatus(OutboxStatus.Queued).Where(i => inLane(i.Kind) && i.SendAfter <= now).OrderBy(i => i.SendAfter))
             {
                 // Reread: Undo may have pulled it back since the list was taken.
                 if (_store.Get(item.Id) is { Status: OutboxStatus.Queued } current)
@@ -107,7 +123,7 @@ public sealed class OutboxWorker
         }
         finally
         {
-            _gate.Release();
+            lane.Release();
         }
     }
 

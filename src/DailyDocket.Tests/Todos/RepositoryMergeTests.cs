@@ -1,0 +1,105 @@
+using DailyDocket.Core.Todos;
+
+namespace DailyDocket.Tests.Todos;
+
+public sealed class RepositoryMergeTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 5, 9, 0, 0, TimeSpan.FromHours(-8));
+
+    private static TodoItem Common() =>
+        new("t1", "Review the PRM manuscript", "Check figure 3.", new DateOnly(2026, 12, 9), ["godig"], 1, false, null, Now.AddDays(-1), null, Now, "skiddaw");
+
+    private static string Text(TodoItem t) => DataRepository.Format(t);
+
+    private static TodoItem Merged(TodoItem common, TodoItem remote, TodoItem local) =>
+        DataRepository.Parse("t1", RepositoryMerge.Merge("todos/t1.md", Text(common), Text(remote), Text(local))!.Text!)!;
+
+    [Fact]
+    public void Different_fields_changed_on_each_computer_both_survive()
+    {
+        var c = Common();
+        var remote = c with { Rank = 0.5, Updated = Now.AddMinutes(1), UpdatedOn = "skiddaw" };
+        var local = c with { Done = true, DoneAt = Now.AddMinutes(2), Due = null, Updated = Now.AddMinutes(2), UpdatedOn = "gable" };
+
+        var m = Merged(c, remote, local);
+
+        m.Rank.ShouldBe(0.5);
+        m.Done.ShouldBeTrue();
+        m.DoneAt.ShouldBe(Now.AddMinutes(2));
+        m.Due.ShouldBeNull();
+        m.Updated.ShouldBe(Now.AddMinutes(2));
+        m.UpdatedOn.ShouldBe("gable");
+    }
+
+    [Fact]
+    public void The_same_field_changed_on_both_takes_the_later_edit()
+    {
+        var c = Common();
+        var remote = c with { Title = "Remote title", Tags = ["godig", "paper"], Updated = Now.AddMinutes(5), UpdatedOn = "skiddaw" };
+        var local = c with { Title = "Local title", Tags = ["godig"], Rank = 3, Updated = Now.AddMinutes(1), UpdatedOn = "gable" };
+
+        var m = Merged(c, remote, local);
+
+        m.Title.ShouldBe("Remote title");
+        m.Tags.ShouldBe(["godig", "paper"]);
+        m.Rank.ShouldBe(3);
+    }
+
+    [Fact]
+    public void Notes_changed_differently_on_both_keep_both_texts()
+    {
+        var c = Common();
+        var remote = c with { Notes = "Ask Nick about the CVs.", Updated = Now.AddMinutes(1), UpdatedOn = "skiddaw" };
+        var local = c with { Notes = "Send to Gennifer by Friday.", Updated = Now.AddMinutes(2), UpdatedOn = "gable" };
+
+        var notes = Merged(c, remote, local).Notes;
+
+        notes.ShouldStartWith("Send to Gennifer by Friday.");
+        notes.ShouldContain("(Also written on skiddaw:)");
+        notes.ShouldEndWith("Ask Nick about the CVs.");
+    }
+
+    [Fact]
+    public void Notes_with_a_line_added_on_one_side_take_the_longer_text()
+    {
+        var c = Common();
+        var remote = c with { Notes = "Check figure 3.\nAnd the supplement.", Updated = Now.AddMinutes(1) };
+        var local = c with { Notes = "Check figure 3.\nAnd the supplement.\nThen the methods.", Updated = Now.AddMinutes(2) };
+
+        Merged(c, remote, local).Notes.ShouldBe("Check figure 3.\nAnd the supplement.\nThen the methods.");
+    }
+
+    [Fact]
+    public void Deleted_on_one_side_and_edited_on_the_other_keeps_the_edit()
+    {
+        var c = Text(Common());
+        var edited = Text(Common() with { Title = "Edited" });
+
+        RepositoryMerge.Merge("todos/t1.md", c, null, edited)!.Text.ShouldBe(edited);
+        RepositoryMerge.Merge("todos/t1.md", c, edited, null)!.Text.ShouldBe(edited);
+    }
+
+    [Fact]
+    public void An_unreadable_task_is_not_merged()
+    {
+        RepositoryMerge.Merge("todos/t1.md", Text(Common()), "not front matter", Text(Common())).ShouldBeNull();
+    }
+
+    [Fact]
+    public void A_conversation_marked_handled_on_both_keeps_the_later_mark()
+    {
+        const string earlier = "upTo: \"1764950000.000100\"\nat: 2026-12-05T09:00:00-08:00\nmachine: skiddaw\n";
+        const string later = "upTo: \"1764950900.000200\"\nat: 2026-12-05T09:15:00-08:00\nmachine: gable\n";
+
+        RepositoryMerge.Merge("handled/slack/C1~main.yaml", null, earlier, later)!.Text.ShouldBe(later);
+        RepositoryMerge.Merge("handled/slack/C1~main.yaml", null, later, earlier)!.Text.ShouldBe(later);
+    }
+
+    [Theory]
+    [InlineData("todos/t1.md", true)]
+    [InlineData("handled/email/abc.yaml", true)]
+    [InlineData("config/docket.yaml", false)]
+    [InlineData("todos/readme.txt", false)]
+    public void Only_tasks_and_handled_marks_are_merged(string path, bool merged) =>
+        RepositoryMerge.CanMerge(path).ShouldBe(merged);
+}

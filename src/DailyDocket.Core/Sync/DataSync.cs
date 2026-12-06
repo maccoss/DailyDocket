@@ -1,5 +1,6 @@
 using System.Globalization;
 using DailyDocket.Core.Processes;
+using DailyDocket.Core.Todos;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -19,11 +20,12 @@ public sealed record DataSyncResult(bool Ok, bool Offline, bool Changed, string?
 /// the network allows; nothing typed is ever lost to a failed sync.
 /// </para>
 /// <para>
-/// Files are one per item, so two machines conflict only when both changed the same task offline.
-/// Then this machine's commits go to a local set-aside/... branch, main takes the remote's
-/// version, and the window says so (the design's "later wins, the other is kept"). Files the app
-/// writes on its own (verdicts, briefs, the lease) never get that far: the remote's copy is taken
-/// during the rebase (<see cref="ResolveSharedConflictsAsync"/>).
+/// Files are one per item, so two machines conflict only when both changed the same task or
+/// Handled mark before syncing. Those are merged field by field during the rebase
+/// (<see cref="RepositoryMerge"/>), and files the app writes on its own (verdicts, briefs, the
+/// lease) take the remote's copy (<see cref="ResolveConflictsAsync"/>). Only a file neither rule
+/// can read (hand-edited into something unreadable, say) still sends this machine's commits to a
+/// local set-aside/... branch, with main taking the remote's version and the window saying so.
 /// </para>
 /// </remarks>
 public sealed class DataSync
@@ -226,7 +228,7 @@ public sealed class DataSync
             var remoteHasMain = (await _git.RunAsync(["rev-parse", "--verify", "--quiet", "origin/main"], cancellationToken).ConfigureAwait(false)).Succeeded;
             var rebased = !remoteHasMain
                 || (await _git.RunAsync(["rebase", "origin/main"], cancellationToken).ConfigureAwait(false)).Succeeded
-                || await ResolveSharedConflictsAsync(cancellationToken).ConfigureAwait(false);
+                || await ResolveConflictsAsync(cancellationToken).ConfigureAwait(false);
             if (!rebased)
             {
                 await _git.RunAsync(["rebase", "--abort"], cancellationToken).ConfigureAwait(false);
@@ -263,10 +265,10 @@ public sealed class DataSync
     internal static readonly string[] SharedFolders = ["verdicts/", "briefs/", "state/"];
 
     /// <summary>
-    /// While a rebase is stopped on conflicts: when every conflicting file is in
-    /// <see cref="SharedFolders"/>, takes the remote's copy and carries on, as often as the rebase
-    /// stops. False (rebase still stopped) at the first conflict on any other file, a to-do, which
-    /// the caller sets aside for Mike.
+    /// While a rebase is stopped on conflicts: files in <see cref="SharedFolders"/> take the
+    /// remote's copy, and to-dos and Handled marks are merged (<see cref="RepositoryMerge"/>), as
+    /// often as the rebase stops. False (rebase still stopped) at the first file neither rule can
+    /// settle, which the caller sets aside for Mike.
     /// </summary>
     /// <remarks>
     /// The remote's copy is the one already pushed, so taking it matches "the first judgment
@@ -274,7 +276,7 @@ public sealed class DataSync
     /// that lost a race for the lease see the winner's claim. Showing these as to-do conflicts
     /// would put a banner up for something Mike cannot and need not decide.
     /// </remarks>
-    private async Task<bool> ResolveSharedConflictsAsync(CancellationToken cancellationToken)
+    private async Task<bool> ResolveConflictsAsync(CancellationToken cancellationToken)
     {
         if (!_git.RebaseInProgress())
         {
@@ -287,11 +289,47 @@ public sealed class DataSync
             var conflicted = (await _git.RequireAsync(["diff", "--name-only", "-z", "--diff-filter=U"], cancellationToken).ConfigureAwait(false))
                 .Split('\0', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .ToList();
-            if (conflicted.Count == 0 || !conflicted.All(IsShared))
+            if (conflicted.Count == 0 || !conflicted.All(f => IsShared(f) || RepositoryMerge.CanMerge(f)))
             {
                 return false;
             }
 
+            var merged = 0;
+            foreach (var file in conflicted.Where(f => !IsShared(f)))
+            {
+                // During a rebase stage 2 ("ours") is the branch being rebased onto, the remote, and
+                // stage 3 the commit from this machine being replayed. A missing stage is a deletion.
+                var result = RepositoryMerge.Merge(
+                    file,
+                    await StageAsync(1, file, cancellationToken).ConfigureAwait(false),
+                    await StageAsync(2, file, cancellationToken).ConfigureAwait(false),
+                    await StageAsync(3, file, cancellationToken).ConfigureAwait(false));
+                if (result is null)
+                {
+                    return false;
+                }
+
+                var path = Path.Combine(RepositoryPath, file.Replace('/', Path.DirectorySeparatorChar));
+                if (result.Text is { } text)
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                    await File.WriteAllTextAsync(path, text.Replace("\r\n", "\n", StringComparison.Ordinal), new System.Text.UTF8Encoding(false), cancellationToken).ConfigureAwait(false);
+                    await _git.RequireAsync(["add", "--", file], cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await _git.RequireAsync(["rm", "-q", "-f", "--ignore-unmatch", "--", file], cancellationToken).ConfigureAwait(false);
+                }
+
+                merged++;
+            }
+
+            if (merged > 0)
+            {
+                _log.LogInformation("Data sync: merged {Count} to-dos or Handled marks changed on both computers", merged);
+            }
+
+            conflicted = conflicted.Where(IsShared).ToList();
             foreach (var file in conflicted)
             {
                 // During a rebase "ours" is the branch being rebased onto: the remote.
@@ -307,7 +345,10 @@ public sealed class DataSync
                 }
             }
 
-            _log.LogInformation("Data sync: took the other computer's copy of {Count} shared files changed on both", conflicted.Count);
+            if (conflicted.Count > 0)
+            {
+                _log.LogInformation("Data sync: took the other computer's copy of {Count} shared files changed on both", conflicted.Count);
+            }
 
             // A commit whose every change lost to the remote is empty now, and git refuses to
             // continue with an empty commit: skip it instead.
@@ -320,6 +361,13 @@ public sealed class DataSync
         }
 
         return !_git.RebaseInProgress();
+    }
+
+    /// <summary>One stage of a conflicted file during a rebase, or null when that side has none.</summary>
+    private async Task<string?> StageAsync(int stage, string file, CancellationToken cancellationToken)
+    {
+        var shown = await _git.RunAsync(["show", $":{stage}:{file}"], cancellationToken).ConfigureAwait(false);
+        return shown.Succeeded ? shown.StandardOutput : null;
     }
 
     internal static bool IsShared(string path)
