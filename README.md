@@ -34,8 +34,9 @@ rather than as a product; nothing personal is in this repository.
   upcoming meeting. A lease file in the data repository lets another computer take over when that
   one misses a night.
 
-`docs/design.md` is the full design, including what was checked live and why each choice was
-made.
+[`docs/`](docs/README.md) explains how it works: an overview, the architecture, the role of each
+computer, and where data lives and how it syncs. `docs/design.md` is the full design, including what
+was checked live and why each choice was made.
 
 ## What it needs
 

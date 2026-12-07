@@ -14,6 +14,7 @@ The app keeps a local copy of everything it shows, so reading, triage, writing r
 | SpeedyGonzales | AMD Ryzen AI 9 HX 370, Radeon 890M, XDNA 2 NPU | 96 GB | win-x64 | Radeon 890M (llama.cpp Vulkan build) or CPU |
 | Surface Laptop 7 | Snapdragon X Elite, Adreno X1-85 GPU, 45 TOPS Hexagon NPU | 64 GB | win-arm64 | Adreno GPU (llama.cpp OpenCL build) |
 | skiddaw (least used) | Intel i9-12900K | 64 GB | win-x64 | CPU, if turned on; runs the nightly sweep and meeting prep |
+| blencathra (home desktop) | Intel i9-9900K, GTX 1650 4 GB | 64 GB | win-x64 | CPU, if turned on (the GTX 1650 cannot hold a model beside the displays); first fallback for the nightly jobs |
 
 Hard constraints:
 
@@ -365,7 +366,7 @@ Each has a recommendation, so work can start on the defaults.
 - [x] **Where the to-do repository lives.** Decided: `maccoss/DailyDocket-Data`, private (it holds personal tasks and mail-derived briefs, so not in uw-maccosslab). The app repository, `maccoss/DailyDocket`, holds no data, so it can be public, and Velopack then updates every machine from its GitHub Releases without a token. (GitHub Issues were set aside: they need their own offline queue.)
 - [ ] **UI framework.** Decided: WPF, to share LabOps' code and conventions. WinUI 3 would only be needed for Phi Silica, which this design does not use.
 - [ ] **Encrypt the local database?** Decided: yes, SQLCipher with the key in Credential Manager, since the laptop travels.
-- [ ] **Which machine runs the nightly sweep and meeting prep.** Decided: skiddaw, the least-used machine (i9-12900K, 64 GB), with SpeedyGonzales as the first fallback. No GPU is needed, since these runs are Claude working in the cloud; the machine only has to be on and online. A lease file in the repository lets another machine take over when it misses a run. Set in `config/docket.yaml`.
+- [ ] **Which machine runs the nightly sweep and meeting prep.** Decided: skiddaw, the least-used machine (i9-12900K, 64 GB), with SpeedyGonzales as the first fallback (since replaced in `config/docket.yaml` by blencathra, the home desktop). No GPU is needed, since these runs are Claude working in the cloud; the machine only has to be on and online. A lease file in the repository lets another machine take over when it misses a run. Set in `config/docket.yaml`.
 - [ ] **The artifact dashboard.** Decided: retire it later. It keeps running alongside the app until the app covers its daily use; its to-dos move to the repository in phase 3, and from then on the repository is the only to-do list.
 - [ ] **Undo window before sending.** Decided: 60 seconds, adjustable in settings.
 - [ ] **Surface RAM**, which sets how large an offline model it can hold: 32 GB (to confirm). Enough for phi-4-mini with room to spare, or a 7B-class model if its drafts prove too weak.
