@@ -25,19 +25,39 @@ public sealed class OutboxStore : IOutboxStore
     {
         _db = db;
         _exportPath = exportPath;
-        Restored = RestoreFromExport();
+        Restored = RestoreFromExport(out var complete);
+        if (db.MovedAside is not null)
+        {
+            DiscardedAside = complete && db.DiscardMovedAside();
+        }
     }
 
     /// <summary>How many unsent items came back from outbox.json when the database had none.</summary>
     public int Restored { get; }
 
     /// <summary>
+    /// True when the database DocketDatabase.Open moved aside was deleted. False when there was
+    /// none, or when it was kept because outbox.json could not be read (DocketDatabase.MovedAside
+    /// says where).
+    /// </summary>
+    /// <remarks>
+    /// Nothing can come back from that file: the key that would open it is gone, or the file is
+    /// damaged. The one thing in it that a pull cannot rebuild is the outbox, so it is deleted only
+    /// once the outbox has come back from outbox.json. With no outbox.json it is kept: a change is
+    /// saved to the database before the export is written, so a missing export does not prove
+    /// there was nothing to bring back (code review, December 2026).
+    /// </remarks>
+    public bool DiscardedAside { get; }
+
+    /// <summary>
     /// A new or replaced database has an empty outbox while outbox.json still lists Mike's unsent
     /// items (the database could not be read, or was deleted): bring them back. Anything that was
     /// mid-send comes back held, never queued, so it cannot go twice.
     /// </summary>
-    private int RestoreFromExport()
+    /// <param name="complete">True only when the export was read and every item in it is back (or the database already had its outbox).</param>
+    private int RestoreFromExport(out bool complete)
     {
+        complete = false;
         if (_exportPath is null || !File.Exists(_exportPath))
         {
             return 0;
@@ -47,6 +67,7 @@ public sealed class OutboxStore : IOutboxStore
         {
             if (c.ExecuteScalar<long>("SELECT COUNT(*) FROM outbox_item") > 0)
             {
+                complete = true;
                 return 0;
             }
         }
@@ -61,14 +82,20 @@ public sealed class OutboxStore : IOutboxStore
             return 0; // An unreadable export is left as it is for Mike to look at.
         }
 
-        foreach (var item in items ?? [])
+        if (items is null)
+        {
+            return 0; // "null" is not an outbox: treated like an unreadable export.
+        }
+
+        foreach (var item in items)
         {
             Save(item.Status is OutboxStatus.Sending or OutboxStatus.Queued
                 ? item with { Status = OutboxStatus.Held, Problem = "Restored after DailyDocket's local database had to be rebuilt. Check the conversation, then send again or discard." }
                 : item);
         }
 
-        return items?.Count ?? 0;
+        complete = true;
+        return items.Count;
     }
 
     public void Save(OutboxItem item)

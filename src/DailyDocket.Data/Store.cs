@@ -464,10 +464,61 @@ public sealed class Store
             "SELECT MAX(ended_utc) FROM job_run WHERE job = @job AND outcome = 'ok'", new { job }));
     }
 
-    /// <summary>Raw captures are kept 14 days: long enough to replay a parser fix, no longer.</summary>
+    /// <summary>How long a raw capture is kept: long enough to replay a parser fix, no longer.</summary>
+    public static readonly TimeSpan CaptureLifetime = TimeSpan.FromDays(14);
+
+    /// <summary>
+    /// Removes raw captures that are more than 14 days old or superseded, and gives the space back
+    /// to the disk. Returns how many were removed.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A thread read or a drafts list is superseded when a later capture of the same call (the
+    /// same tool with the same input) parsed. Threads are read again every 10 to 30 minutes, and
+    /// each read stored the whole thread, so two weeks of captures held about 66,000 reads of 530
+    /// threads: 1.8 GB of a 2 GB cache (December 2026). Those two replace what an earlier capture
+    /// stored (a thread's messages, the whole drafts list), so replaying the newest gives the same
+    /// result. Searches do not: a Slack or Gmail search is bounded and newest first, applying one
+    /// only adds rows, and a later one can leave out a message an earlier one stored, so its
+    /// capture is the only source for replaying a parser fix over that message. Calendar lists
+    /// replace their window only when the answer was a single page, so they are kept too. A
+    /// capture that failed to parse is kept for its 14 days whatever came after: that is the one a
+    /// parser fix is for.
+    /// </para>
+    /// <para>
+    /// Deleted rows only free pages inside the file. The cache is switched to incremental
+    /// auto-vacuum once, with a VACUUM (which rewrites only what is left, so it is quick once the
+    /// superseded captures are gone), and from then on each purge returns the free pages.
+    /// </para>
+    /// </remarks>
     public int PurgeCaptures(DateTimeOffset now)
     {
         using var c = _db.Connect();
-        return c.Execute("DELETE FROM raw_capture WHERE captured_utc < @cutoff", new { cutoff = DocketDatabase.Iso(now.AddDays(-14)) });
+        var ids = c.Query<long>(
+            """
+            SELECT id FROM raw_capture
+            WHERE captured_utc < @cutoff
+               OR (error IS NULL AND parsed_utc IS NOT NULL AND tool_name IN @replacing
+                   AND id NOT IN (SELECT MAX(id) FROM raw_capture WHERE error IS NULL AND tool_name IN @replacing GROUP BY tool_name, tool_input))
+            """,
+            new { cutoff = DocketDatabase.Iso(now - CaptureLifetime), replacing = ReplacingTools }).ToList();
+
+        // In small batches, each its own transaction: the first purge of a grown cache removed
+        // 77,000 captures, and as one statement it held the write lock for 89 seconds, long enough
+        // for a draft saved meanwhile to give up (busy_timeout is 5 seconds).
+        var removed = 0;
+        foreach (var batch in ids.Chunk(PurgeBatch))
+        {
+            removed += c.Execute("DELETE FROM raw_capture WHERE id IN @batch", new { batch });
+        }
+
+        _db.Reclaim(c);
+        return removed;
     }
+
+    /// <summary>Tools whose result replaces what an earlier call with the same input stored.</summary>
+    private static readonly string[] ReplacingTools = [ConnectorTools.GetThread, ConnectorTools.ListDrafts];
+
+    /// <summary>How many captures one purge transaction deletes.</summary>
+    internal const int PurgeBatch = 200;
 }

@@ -198,7 +198,24 @@ public static class Program
             HookLocator.Find(),
             provider.GetRequiredService<ILogger<JobRunner>>()));
         services.AddSingleton<SyncScheduler>();
-        services.AddSingleton(provider => new OutboxStore(provider.GetRequiredService<DocketDatabase>(), paths.OutboxExportFile));
+        services.AddSingleton(provider =>
+        {
+            var db = provider.GetRequiredService<DocketDatabase>();
+            var outbox = new OutboxStore(db, paths.OutboxExportFile);
+            if (db.MovedAside is { } aside)
+            {
+                if (outbox.DiscardedAside)
+                {
+                    Serilog.Log.Warning("The cache could not be opened with this computer's key, so it was rebuilt; the old file was deleted after {Restored} unsent items came back from outbox.json", outbox.Restored);
+                }
+                else
+                {
+                    Serilog.Log.Warning("The cache could not be opened with this computer's key, so it was rebuilt; the old file is kept at {Aside} because outbox.json could not be read, or the file could not be deleted", aside);
+                }
+            }
+
+            return outbox;
+        });
         services.AddSingleton(provider =>
         {
             var settings = provider.GetRequiredService<AppSettings>();

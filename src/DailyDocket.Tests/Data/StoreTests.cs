@@ -38,6 +38,7 @@ public sealed class StoreTests : IDisposable
     private const string Search = "mcp__claude_ai_Gmail__search_threads";
     private const string GetThread = "mcp__claude_ai_Gmail__get_thread";
     private const string Drafts = "mcp__claude_ai_Gmail__list_drafts";
+    private const string SlackSearch = "mcp__claude_ai_Slack__slack_search_public_and_private";
 
     [Fact]
     public void The_database_is_encrypted()
@@ -299,4 +300,92 @@ public sealed class StoreTests : IDisposable
         _store.LastSuccess("mail").ShouldNotBeNull();
         _store.LastSuccess("slack").ShouldBeNull();
     }
+
+    private void IngestAt(DateTimeOffset at, string tool, object input, string response) =>
+        _ingestor.Ingest("run-1", Call(tool, input, response) with { CapturedAt = at }).ShouldBeTrue();
+
+    private List<(string Input, string At, bool Failed)> Captures()
+    {
+        using var c = _db.Connect();
+        return [.. Dapper.SqlMapper.Query<(string, string, bool)>(c, "SELECT tool_input, captured_utc, error IS NOT NULL FROM raw_capture ORDER BY id")];
+    }
+
+    [Fact]
+    public void Purging_keeps_only_the_newest_read_of_each_call_and_every_failed_one()
+    {
+        var thread = Fixture.Read("gmail-thread.json");
+        const string TooBig = "Error: result exceeds maximum allowed tokens.";
+        IngestAt(Now.AddHours(-3), GetThread, new { threadId = "thread-a" }, TooBig);
+        IngestAt(Now.AddHours(-2), GetThread, new { threadId = "thread-a" }, thread);
+        IngestAt(Now.AddHours(-1), GetThread, new { threadId = "thread-a" }, thread);
+        IngestAt(Now.AddHours(-1), GetThread, new { threadId = "thread-b" }, thread);
+        IngestAt(Now, GetThread, new { threadId = "thread-a" }, thread);
+
+        _store.PurgeCaptures(Now).ShouldBe(2);
+
+        Captures().ShouldBe([
+            ("""{"threadId":"thread-a"}""", DailyDocket.Data.DocketDatabase.Iso(Now.AddHours(-3))!, true),
+            ("""{"threadId":"thread-b"}""", DailyDocket.Data.DocketDatabase.Iso(Now.AddHours(-1))!, false),
+            ("""{"threadId":"thread-a"}""", DailyDocket.Data.DocketDatabase.Iso(Now)!, false),
+        ]);
+        _store.PurgeCaptures(Now).ShouldBe(0);
+    }
+
+    [Fact]
+    public void Purging_keeps_every_search_since_a_later_one_can_leave_out_what_an_earlier_one_stored()
+    {
+        var search = Fixture.Read("gmail-search-summary.json");
+        IngestAt(Now.AddHours(-2), Search, new { query = "in:inbox" }, search);
+        IngestAt(Now.AddHours(-1), Search, new { query = "in:inbox" }, search);
+        var slack = new JsonObject { ["results"] = Fixture.Read("slack-search.txt"), ["pagination_info"] = "" }.ToJsonString();
+        IngestAt(Now.AddHours(-1), SlackSearch, new { query = "to:me" }, slack);
+        IngestAt(Now, SlackSearch, new { query = "to:me" }, slack);
+
+        _store.PurgeCaptures(Now).ShouldBe(0);
+        Captures().Count.ShouldBe(4);
+        Captures().ShouldAllBe(c => !c.Failed); // kept because they are searches, not because they failed
+    }
+
+    [Fact]
+    public void Purging_removes_captures_older_than_fourteen_days_even_failed_or_newest()
+    {
+        IngestAt(Now.AddDays(-15), GetThread, new { threadId = "thread-a" }, "Error: result exceeds maximum allowed tokens.");
+        IngestAt(Now.AddDays(-15), GetThread, new { threadId = "thread-b" }, Fixture.Read("gmail-thread.json"));
+        IngestAt(Now.AddDays(-13), Search, new { query = "in:inbox" }, Fixture.Read("gmail-search-summary.json"));
+
+        _store.PurgeCaptures(Now).ShouldBe(2);
+
+        Captures().Select(c => c.Input).ShouldBe(["""{"query":"in:inbox"}"""]);
+    }
+
+    [Fact]
+    public void Purging_gives_the_space_back_to_the_disk()
+    {
+        var thread = Fixture.Read("gmail-thread.json").Replace("\"snippet\"", "\"padding\":\"" + new string('x', 200_000) + "\",\"snippet\"", StringComparison.Ordinal);
+        for (var i = 0; i < 20; i++)
+        {
+            IngestAt(Now.AddMinutes(-i), GetThread, new { threadId = "thread-a" }, thread);
+        }
+
+        var before = new FileInfo(_db.Path).Length + WalLength();
+        _store.PurgeCaptures(Now).ShouldBe(19);
+
+        using (var c = _db.Connect())
+        {
+            Dapper.SqlMapper.ExecuteScalar<long>(c, "PRAGMA auto_vacuum;").ShouldBe(2); // incremental from now on
+            Dapper.SqlMapper.ExecuteScalar<long>(c, "PRAGMA freelist_count;").ShouldBe(0);
+        }
+
+        (new FileInfo(_db.Path).Length + WalLength()).ShouldBeLessThan(before / 4);
+
+        // Later purges return the pages of what they delete.
+        IngestAt(Now.AddMinutes(1), GetThread, new { threadId = "thread-a" }, thread);
+        _store.PurgeCaptures(Now.AddMinutes(1)).ShouldBe(1);
+        using (var c = _db.Connect())
+        {
+            Dapper.SqlMapper.ExecuteScalar<long>(c, "PRAGMA freelist_count;").ShouldBe(0);
+        }
+    }
+
+    private long WalLength() => File.Exists(_db.Path + "-wal") ? new FileInfo(_db.Path + "-wal").Length : 0;
 }
