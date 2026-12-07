@@ -10,10 +10,10 @@ The app keeps a local copy of everything it shows, so reading, triage, writing r
 
 | Machine | CPU / accelerator | RAM | Build target | Local model runs on |
 | --- | --- | --- | --- | --- |
-| pillar (work desktop) | Intel i9-14900K, RTX 4060 Ti 16 GB | 64 GB | win-x64 | NVIDIA GPU (CUDA) |
-| SpeedyGonzales | AMD Ryzen AI 9 HX 370, Radeon 890M, XDNA 2 NPU | 96 GB | win-x64 | NPU or CPU, whichever Foundry Local picks |
-| Surface Laptop 7 | Snapdragon X Elite, 45 TOPS Hexagon NPU | 32 GB | win-arm64 | Hexagon NPU (QNN) |
-| skiddaw (least used) | Intel i9-12900K | 64 GB | win-x64 | CPU; runs the nightly sweep and meeting prep |
+| pillar (work desktop) | Intel i9-14900K, RTX 4060 Ti 16 GB | 64 GB | win-x64 | NVIDIA GPU (llama.cpp CUDA build) |
+| SpeedyGonzales | AMD Ryzen AI 9 HX 370, Radeon 890M, XDNA 2 NPU | 96 GB | win-x64 | Radeon 890M (llama.cpp Vulkan build) or CPU |
+| Surface Laptop 7 | Snapdragon X Elite, Adreno X1-85 GPU, 45 TOPS Hexagon NPU | 64 GB | win-arm64 | Adreno GPU (llama.cpp OpenCL build) |
+| skiddaw (least used) | Intel i9-12900K | 64 GB | win-x64 | CPU, if turned on; runs the nightly sweep and meeting prep |
 
 Hard constraints:
 
@@ -21,7 +21,7 @@ Hard constraints:
 - **No new cloud service.** Claude Code in headless mode (`claude -p`) is the only path to Gmail, Calendar and Slack, through the claude.ai connectors already set up. No Google Cloud OAuth app or Slack app to register (Phase 1 at least; see Open decisions).
 - **Offline is normal, not an error.** Every write goes to a local outbox first. Nothing is lost if the lid closes mid-send.
 - **Nothing sends without Mike pressing Send.** Claude and the local model only draft.
-- **Windows 11 24H2 or later** on all four machines (required by Foundry Local).
+- **Windows 11 24H2 or later** on all four machines (first chosen for Foundry Local, which the local model no longer depends on).
 
 ## Architecture
 
@@ -149,11 +149,17 @@ Every meeting that can be prepped is prepped before the day starts, and the brie
 
 Briefs are the one place mail-derived text enters git: short summaries written for Mike, never copied messages. The repository is private for this reason.
 
-## AI help: Claude online, a local model offline
+## AI help: Claude online, a local model offline or over the limit
 
-One interface, `IAssistant` (built on `Microsoft.Extensions.AI`'s `IChatClient`), with two implementations picked by connectivity: Claude through `claude -p` when online, and Foundry Local in-process when not. The compose box shows which one wrote a draft.
+One interface, `IAssistant` (built on `Microsoft.Extensions.AI`'s `IChatClient`), with two implementations: Claude through `claude -p`, and a local model through llama.cpp's `llama-server` on localhost. The compose box shows which one wrote a draft. The local model is used:
 
-| Task | Online (Claude) | Offline (local model) |
+- **Offline.** The main case is the Surface away from a network, where Mike still needs replies drafted to send later.
+- **Over Claude's usage limit.** `JobRunner` recognizes a usage-limit result from `claude -p` and the time it resets. Until then a bar says "Claude is paused until 2:00 PM", drafting goes to the local model, pulls pause (the tabs show the cached copy), and sends wait in the outbox as they already do offline.
+- **Possibly for small edits always** (shorten, soften, make it a to-do), to spend less of Claude's usage. Decide after seeing the local drafts.
+
+The local model never replaces the connectors: it cannot read new mail or send, only write from what the cache holds.
+
+| Task | Online (Claude) | Offline or over the limit (local model) |
 | --- | --- | --- |
 | Draft a reply | Full thread from the local DB, plus read-only connector lookups (earlier threads with the sender, a Drive doc) | Text since Mike's last reply, plus 3 to 5 of his own past replies to similar mail as style examples |
 | Shorten, firm up, soften | Yes | Yes |
@@ -162,14 +168,39 @@ One interface, `IAssistant` (built on `Microsoft.Extensions.AI`'s `IChatClient`)
 | Propose meeting times | From live calendars | From the local copy, marked "as of last sync" |
 | Triage (needs a reply?) | Authoritative verdict | Provisional; re-judged by Claude on reconnect |
 
-**Local runtime: Foundry Local.** The `Microsoft.AI.Foundry.Local.WinML` package runs in the app's process with no separate server, targets both `win-x64` and `win-arm64`, and needs Windows 11 24H2 or later. Given a model alias such as `phi-4-mini`, it picks the build for the hardware: a QNN NPU variant on Snapdragon, a CUDA variant on NVIDIA, or CPU ([source](https://learn.microsoft.com/fil-ph/windows/ai/foundry-local/get-started)). Foundry Local went generally available in April 2026 ([source](https://devblogs.microsoft.com/foundry/foundry-local-ga/)).
+**Local runtime: llama.cpp (December 2026).** `llama-server` serves a GGUF model on localhost with an OpenAI-compatible API, so the app reaches it through `IChatClient` like any other chat model. Each computer uses the llama.cpp build for its hardware; the app needs only the server's path and the model file, both settings. The app starts the server the first time it is asked for a draft and stops it after a while idle, so it holds no memory or battery when unused.
 
-- **Surface Laptop 7:** `phi-4-mini` on the Hexagon NPU. Long battery life matters more than size here.
-- **pillar:** the 16 GB RTX 4060 Ti can run a larger model from the catalog; the alias is a setting, chosen from `foundry model list` at setup rather than hard-coded.
-- **SpeedyGonzales:** whatever variant Foundry Local resolves for the Ryzen AI 9 HX 370 (its NPU or CPU); 96 GB of RAM leaves room for a larger CPU model.
-- Models (a few GB each) download while online, on first run, with progress in the status bar.
+**Packaging.** The server ships inside the installer, the way the hook does: `release.yml` downloads one pinned llama.cpp release for each runtime, checks it against the SHA-256 GitHub publishes, and copies `llama-server.exe` and its libraries into a folder beside `DailyDocket.exe`. llama.cpp then moves only when the pinned version is raised, and Velopack updates it with the app.
 
-**Why not Phi Silica.** Windows' built-in NPU model needs a Copilot+ PC (pillar is not one) and is a limited access feature that needs an unlock token ([source](https://learn.microsoft.com/zh-cn/windows/ai/apis/phi-silica-winui-tutorial)). Foundry Local covers all three machines with one code path.
+- **win-arm64:** `llama-bXXXX-bin-win-opencl-adreno-arm64.zip`, about 13 MB. A ready-made Adreno build is published with every release, so nothing is compiled.
+- **win-x64:** `llama-bXXXX-bin-win-vulkan-x64.zip`, about 36 MB. Vulkan runs on NVIDIA, AMD and Intel graphics alike and falls back to the CPU. The CUDA build is about 630 MB with its runtime, too big to bundle, and its CUDA 13 version would not even start on an older NVIDIA card (a GTX 1650, December 2026).
+- **The model is never in the installer.** It is several GB, so it downloads the first time the local model is turned on for a computer (it is off until then), with progress in the status bar, from a pinned Hugging Face file checked against its SHA-256, into `%LOCALAPPDATA%\DailyDocket\models`.
+
+Where it runs on each computer:
+
+- **Surface Laptop 7 (the one that matters most):** the Adreno X1-85 GPU. llama.cpp's OpenCL backend lists the X1-85 and Windows 11 Arm64 on the Snapdragon X Elite as supported, with Q4_0, Q4_K, Q8_0 and MXFP4 among its supported types ([source](https://github.com/ggml-org/llama.cpp/blob/master/docs/backend/OPENCL.md)). 64 GB of RAM leaves room for more than a 4B model, if a larger one is fast enough.
+- **pillar:** the RTX 4060 Ti through Vulkan.
+- **SpeedyGonzales:** the Radeon 890M through Vulkan, or the CPU.
+- **skiddaw:** the CPU, through the same Vulkan build with no GPU device. It is off by default there, since skiddaw is always online and rarely used for writing, but it works if turned on (for drafting while Claude is over its limit). The i9-12900K has integrated graphics, which shares the CPU's memory and adds little, so a computer with no discrete GPU uses the CPU.
+
+**Which model** is chosen by reading drafts, not benchmarks: `spike/local-model/run-local-model.ps1` has each candidate draft replies to the same synthetic threads with the same prompt as `DraftPlans.Draft`, and records time to the first word and writing speed on the CPU and the GPU. Candidates: Qwen3.5 9B and 4B, Gemma 4 E4B and 26B (Q4_0 where published, since the Adreno backend supports it), and Mistral Small 3.2 24B. Changing the model later is a setting.
+
+First run (December 6, 2026, on blencathra: an i9-9900K with 2133 MT/s memory and a 4 GB GTX 1650 that, driving the displays, could not hold even the 4B model): on the CPU every model wrote at 3 to 5 tokens a second, and the GPU was slower than the CPU. Speed there says little about the Surface, whose memory is about four times faster; the drafts are what carry over.
+
+- **Gemma 4 26B** (a mixture of experts, about 4B active, 14.4 GB) wrote the best drafts and was no slower than the 4B models: it left Mike's decisions as placeholders, invented nothing, followed his guidance, and ignored a link planted in an email.
+- **Gemma 4 E4B** was close behind but decided small things for him ("maybe present it") and once stated a fact it could not know.
+- **Qwen3.5 4B and 9B** invented facts ("the raw files are already in the shared folder"), made his decisions for him, and the 9B put the planted link into its draft (`Defuse` would have removed it).
+- Every model misread the Slack thread, writing to Mike instead of as him; the Slack prompt should say who is replying to whom.
+
+So Gemma 4 26B is the model to try first on the Surface, with E4B as the fallback if 26B is too slow there.
+
+**Why not the alternatives.**
+
+- **Foundry Local** (the earlier plan) is the proven way onto the Surface's Hexagon NPU, but its catalog is a fixed list (Phi, Mistral, DeepSeek distills, gpt-oss) and Gemma or Qwen3.5 could not be confirmed in it. It also serves an OpenAI-compatible endpoint, so it stays an option for battery life without code changes.
+- **LLamaSharp** runs llama.cpp inside the app's process and implements `IChatClient`, but on Windows ARM64 only its CPU build is confirmed, and it bundles llama.cpp a release or more behind, so a new model may not load.
+- **Ollama** is the simplest to install, but no source confirms it uses the Adreno GPU on Windows ARM64.
+- **llama.cpp's Hexagon NPU backend** is experimental, written for Android first, and on Windows needs its NPU libraries signed with a trusted certificate. Worth another look once it matures.
+- **Phi Silica,** Windows' built-in NPU model, needs a Copilot+ PC (pillar is not one) and is a limited access feature that needs an unlock token ([source](https://learn.microsoft.com/zh-cn/windows/ai/apis/phi-silica-winui-tutorial)).
 
 **House style, enforced in code.** Every draft, from either model, passes a deterministic filter: em dashes replaced, American spelling. A local draft can be marked "polish with Claude before sending"; the polished text comes back as Held for Mike to approve, never sent on its own.
 
@@ -244,7 +275,7 @@ The app follows LabOps' layout and house style (logic in Core, a thin WPF layer,
 DailyDocket.sln
 src/DailyDocket.Core      net10.0               models, rules, outbox, jobs; Claude/ and Sync/ copied from LabOps.Core
 src/DailyDocket.Data      net10.0               SQLite with SQLCipher (Microsoft.Data.Sqlite + Dapper), migrations
-src/DailyDocket.LocalAI   net10.0-windows10.0.26100.0   Foundry Local behind IAssistant
+src/DailyDocket.LocalAI   net10.0               llama-server behind IAssistant: starts, stops and talks to it
 src/DailyDocket.Hook      net10.0, Native AOT   the hook exe: PostToolUse capture, PreToolUse send guard
 src/DailyDocket.App       net10.0-windows10.0.26100.0   WPF shell, tray icon, notifications
 src/DailyDocket.Tests     xUnit v3              rules and parsers against recorded captures; outbox state machine
@@ -254,11 +285,11 @@ Reuse from LabOps: `ClaudeSession`, `StreamJsonParser`, `ClaudeLauncher`, `AppTo
 
 Build order, each phase usable on its own:
 
-1. **Spike (a day or two), on all four machines.** Confirm that `claude -p` sees the Gmail, Calendar and Slack connectors and their exact tool names; that a `PostToolUse` hook receives their raw output and `updatedToolOutput` shrinks it; that a `PreToolUse` hook can deny a send; that hooks load from a per-run `--settings` file; that Foundry Local loads `phi-4-mini` on the NPU (Surface), CUDA (pillar) and Speedy; and whether `claude.exe` runs natively on ARM64.
+1. **Spike (a day or two), on all four machines.** Confirm that `claude -p` sees the Gmail, Calendar and Slack connectors and their exact tool names; that a `PostToolUse` hook receives their raw output and `updatedToolOutput` shrinks it; that a `PreToolUse` hook can deny a send; that hooks load from a per-run `--settings` file; that a local model runs on each machine's GPU (Foundry Local at first; llama.cpp since December 2026); and whether `claude.exe` runs natively on ARM64.
 2. **Read-only mirror.** Pull jobs, capture, parsers, rules, and the four tabs. Offline reading works.
 3. **To-dos in git.** The repository, Handled marks, capture to-do from email and Slack, migration of the artifact's current to-dos.
 4. **Outbox and sending.** Compose, queue, undo window, Send job, guard hook, Held review, Gmail drafts, RSVPs.
-5. **AI help.** Claude drafting online, Foundry Local drafting and provisional triage offline, style examples, polish before send.
+5. **AI help.** Claude drafting online, llama.cpp drafting and provisional triage offline or over Claude's usage limit, style examples, polish before send.
 6. **Shared jobs and polish.** Nightly sweep and meeting prep on one machine, results in git; tray, notifications, scheduled sync while minimized.
 
 ### Spike results
@@ -282,7 +313,7 @@ Build order, each phase usable on its own:
 - **Run folders must be outside any repository.** Claude Code walks up from its working folder for `CLAUDE.md`; a run under `spike/out` read this repo's and was confused by it. `%LOCALAPPDATA%\DailyDocket\runs` meets this.
 - **Launch with the parent's `CLAUDE*` and `ANTHROPIC*` variables removed**, so a DailyDocket started from inside a Claude session does not inherit host auth or session state.
 
-Still to run: pillar, SpeedyGonzales and the Surface (ARM64 `claude.exe`), and Foundry Local with `phi-4-mini` on each.
+Still to run: pillar, SpeedyGonzales and the Surface (ARM64 `claude.exe`), and the local model test on the Surface (see AI help).
 
 ### Phase 2 as built
 
@@ -315,7 +346,7 @@ The to-dos and Handled marks live in `maccoss/DailyDocket-Data` as designed: `to
 - **Marking threads read in Gmail (decided November 22):** Gmail kept showing mail already handled in the app as unread, so a thread is marked read (`unlabel_thread` UNREAD, through the guarded outbox) when Mike presses Handled, and when a reply of his has actually been sent: never when it is queued, held or undone, so a message that arrived in the meantime is not hidden. A setting (`MarkReadInGmail`) turns it off; it is housekeeping, so a failed one is dropped, not shown.
 - **A send that cannot be confirmed is held**, never marked failed: only a guard refusal proves nothing went out.
 - **A sent reply is a Handled mark** (November 23) up to the item's base, written through git, so the conversation leaves the tab at once on every computer rather than after each one's next pull reads the reply back.
-- **Not yet:** creating or moving events, the offline local model (Foundry Local), and the in:sent check for an interrupted send (it is held for Mike instead).
+- **Not yet:** creating or moving events, the offline local model (llama.cpp), and the in:sent check for an interrupted send (it is held for Mike instead).
 
 ### Phase 6 as built (shared nightly jobs, meeting prep, tray and notifications)
 
