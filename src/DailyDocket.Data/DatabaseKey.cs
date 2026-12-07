@@ -19,6 +19,7 @@ public static class DatabaseKey
     private const string Target = "DailyDocket/database";
     private const int CredTypeGeneric = 1;
     private const int CredPersistLocalMachine = 2;
+    private const int ErrorNotFound = 1168;
 
     public static string GetOrCreate()
     {
@@ -36,7 +37,17 @@ public static class DatabaseKey
     {
         if (!CredRead(Target, CredTypeGeneric, 0, out var handle))
         {
-            return null;
+            // Only "not found" means there is no key yet. Any other failure is Credential Manager
+            // not answering: making a new key then would overwrite the real one and leave the
+            // cache unreadable for good, so DailyDocket stops instead and the key stays as it is.
+            var error = Marshal.GetLastPInvokeError();
+            if (error == ErrorNotFound)
+            {
+                return null;
+            }
+
+            throw new InvalidOperationException(
+                $"DailyDocket could not read its database key from Windows Credential Manager (error {error}). Nothing was changed. Start DailyDocket again; if this keeps happening, restart Windows.");
         }
 
         try

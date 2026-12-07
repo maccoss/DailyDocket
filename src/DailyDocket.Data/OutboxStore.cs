@@ -25,21 +25,41 @@ public sealed class OutboxStore : IOutboxStore
     {
         _db = db;
         _exportPath = exportPath;
-        Restored = RestoreFromExport();
+        Restored = RestoreFromExport(out var complete);
+        if (db.MovedAside is not null)
+        {
+            DiscardedAside = complete && db.DiscardMovedAside();
+        }
     }
 
     /// <summary>How many unsent items came back from outbox.json when the database had none.</summary>
     public int Restored { get; }
 
     /// <summary>
+    /// True when the database DocketDatabase.Open moved aside was deleted. False when there was
+    /// none, or when it was kept because outbox.json could not be read (DocketDatabase.MovedAside
+    /// says where).
+    /// </summary>
+    /// <remarks>
+    /// Nothing can come back from that file: the key that would open it is gone, or the file is
+    /// damaged. The one thing in it that a pull cannot rebuild is the outbox, so it is deleted only
+    /// once the outbox has come back from outbox.json, or there was never an outbox to bring back.
+    /// Kept, it would only be a copy of the mail left on the disk.
+    /// </remarks>
+    public bool DiscardedAside { get; }
+
+    /// <summary>
     /// A new or replaced database has an empty outbox while outbox.json still lists Mike's unsent
     /// items (the database could not be read, or was deleted): bring them back. Anything that was
     /// mid-send comes back held, never queued, so it cannot go twice.
     /// </summary>
-    private int RestoreFromExport()
+    /// <param name="complete">False when the outbox may be missing items: no export path was given, or the export could not be read.</param>
+    private int RestoreFromExport(out bool complete)
     {
+        complete = _exportPath is not null;
         if (_exportPath is null || !File.Exists(_exportPath))
         {
+            // No export file: the outbox was never used on this computer (each change rewrites it).
             return 0;
         }
 
@@ -58,6 +78,7 @@ public sealed class OutboxStore : IOutboxStore
         }
         catch (JsonException)
         {
+            complete = false;
             return 0; // An unreadable export is left as it is for Mike to look at.
         }
 
