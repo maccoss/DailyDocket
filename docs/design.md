@@ -204,7 +204,7 @@ Surface run (December 7, 2026: llama.cpp b13046's Adreno build, Google's QAT Q4_
 | Adreno GPU | Gemma 4 26B | 24 s | 6.1 s | 12.2 tokens/s | 9.7 s |
 | Adreno GPU | Gemma 4 E4B | 66 s | 1.4 s | 10.8 tokens/s | 4.4 s |
 
-- **The GPU did run the model** (the server log assigns its layers to `GPUOpenCL`), but the OpenCL backend has no flash attention, which llama.cpp then turns off, and the CPU was faster anyway. Battery use and heat were not measured; if the GPU proves easier on the battery, it is a setting.
+- **The GPU did run the model** (the server log assigns its layers to `GPUOpenCL`). In this run llama.cpp reported flash attention unsupported for this model on the OpenCL device and turned it off ("Flash Attention over K/V rows not supported"), and the CPU was faster. A later llama.cpp, or other settings, may close the gap. Battery use and heat were not measured; if the GPU proves easier on the battery, it is a setting.
 - **The drafts matched blencathra's.** Each model wrote nearly the same draft on the GPU and the CPU. 26B again left Mike's decisions as placeholders and ignored the planted link; E4B again decided small things ("maybe present it"), stated as fact that the short course is still on, and left a stray "[Link]" and a second sign-off.
 - **Both still slipped:** both agreed to write the fellowship letter instead of leaving it to Mike, 26B wrote "I checked with Pat" when he had not said so, and E4B still answered the Slack thread as if it were Pat.
 
