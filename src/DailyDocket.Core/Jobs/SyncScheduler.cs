@@ -7,7 +7,10 @@ namespace DailyDocket.Core.Jobs;
 /// <summary>The result of one sync: each job's outcome, or offline.</summary>
 public sealed record SyncResult(bool Offline, IReadOnlyList<JobOutcome> Outcomes, DateTimeOffset FinishedAt)
 {
-    public bool Ok => !Offline && Outcomes.All(o => o.Ok);
+    public bool Ok => !Offline && LimitedUntil is null && Outcomes.All(o => o.Ok);
+
+    /// <summary>Set when Claude's usage limit stopped the sync: when it resets.</summary>
+    public DateTimeOffset? LimitedUntil { get; init; }
 }
 
 /// <summary>
@@ -44,6 +47,9 @@ public sealed class SyncScheduler : IDisposable
     public event Action<SyncResult>? Finished;
 
     public bool IsRunning => _gate.CurrentCount == 0;
+
+    /// <summary>Claude's usage limit, which pauses syncing until it resets.</summary>
+    public UsageLimit Limit => _runner.Limit;
 
     /// <summary>Syncs now, or waits for the sync already running and returns its successor's result.</summary>
     public async Task<SyncResult> SyncAsync(CancellationToken cancellationToken = default)
@@ -112,6 +118,12 @@ public sealed class SyncScheduler : IDisposable
         var zone = TimeZoneInfo.FindSystemTimeZoneById(config.Schedule.TimeZone);
         var now = DateTimeOffset.UtcNow;
 
+        // Over Claude's usage limit nothing can be fetched; the tabs keep the cache until it resets.
+        if (_runner.Limit.Until(now) is { } limited)
+        {
+            return new SyncResult(false, [], now) { LimitedUntil = limited };
+        }
+
         async Task<JobOutcome> Run(JobPlan plan)
         {
             var outcome = await _runner.RunAsync(plan, cancellationToken).ConfigureAwait(false);
@@ -125,6 +137,13 @@ public sealed class SyncScheduler : IDisposable
             Run(JobPlans.SlackPull(config, now, zone, _store.Watermark("slack", "full"), settings.PullModel))).ConfigureAwait(false);
 
         var outcomes = pulls.ToList();
+        if (_runner.Limit.Until(DateTimeOffset.UtcNow) is { } reached)
+        {
+            // A pull just found the limit: triage would be refused too.
+            _store.PurgeCaptures(now);
+            return new SyncResult(false, outcomes, DateTimeOffset.UtcNow) { LimitedUntil = reached };
+        }
+
         BeforeTriage?.Invoke();
         outcomes.AddRange(await JobPlans.TriageAllAsync(_store, Run, settings.JudgmentModel, JobPlans.TriageRunsPerSync).ConfigureAwait(false));
 

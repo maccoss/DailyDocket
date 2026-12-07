@@ -132,6 +132,13 @@ public sealed class OutboxWorker
                 var now = DateTimeOffset.UtcNow;
                 foreach (var item in _store.WithStatus(OutboxStatus.Queued).Where(i => lane.Includes(i.Kind) && i.SendAfter <= now).OrderBy(i => i.SendAfter))
                 {
+                    // Over Claude's usage limit the send would be refused: it stays queued, and goes
+                    // at the first tick after the reset.
+                    if (_runner.Limit.IsLimited(DateTimeOffset.UtcNow))
+                    {
+                        break;
+                    }
+
                     // Reread: Undo, or a newer choice of response, may have pulled it back since the
                     // list was taken.
                     if (_store.Get(item.Id) is { Status: OutboxStatus.Queued } current)
@@ -182,6 +189,12 @@ public sealed class OutboxWorker
     private async Task<bool> StillCurrentAsync(OutboxItem item, string model, CancellationToken cancellationToken)
     {
         var check = await _runner.RunAsync(SendPlans.PreCheck(item, model), cancellationToken).ConfigureAwait(false);
+        if (check.LimitedUntil is { } limited)
+        {
+            Update(item with { Status = OutboxStatus.Queued, SendAfter = limited, Problem = check.Detail });
+            return false;
+        }
+
         var fresh = check.Ok ? Captured(check.CaptureFolder, SendPlans.PreCheckCall(item).Tool) : null;
         if (fresh is null)
         {
@@ -219,6 +232,15 @@ public sealed class OutboxWorker
         {
             Update(item with { Status = OutboxStatus.Sent, RemoteId = OutboxRules.RemoteId(result) ?? "sent", Problem = null });
             _log.LogInformation("Outbox item {Id} sent", item.Id);
+            return;
+        }
+
+        // Refused for Claude's usage limit before the call went through: nothing was sent, so it is
+        // queued again for the reset rather than held for Mike to check.
+        if (sent.LimitedUntil is { } limited && !sent.CallLetThrough)
+        {
+            Update(item with { Status = OutboxStatus.Queued, SendAfter = limited, Problem = sent.Detail });
+            _log.LogInformation("Outbox item {Id} waits for Claude's usage limit to reset", item.Id);
             return;
         }
 

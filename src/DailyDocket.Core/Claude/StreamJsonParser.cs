@@ -45,9 +45,22 @@ public static class StreamJsonParser
                 "assistant" => ParseAssistant(root),
                 "user" => ParseToolResults(root),
                 "result" => [ParseResult(root)],
+                "rate_limit_event" when root.TryGetProperty("rate_limit_info", out var info) && info.ValueKind == JsonValueKind.Object => [ParseRateLimit(info)],
                 _ => [],
             };
         }
+    }
+
+    /// <summary>
+    /// The usage-limit report: <c>{"type":"rate_limit_event","rate_limit_info":{"status":"allowed",
+    /// "resetsAt":1796616000,"rateLimitType":"five_hour",...}}</c> (Claude Code 2.1.280).
+    /// </summary>
+    private static RateLimitNotice ParseRateLimit(JsonElement info)
+    {
+        DateTimeOffset? resets = info.TryGetProperty("resetsAt", out var r) && r.ValueKind == JsonValueKind.Number && r.TryGetInt64(out var seconds)
+            ? DateTimeOffset.FromUnixTimeSeconds(seconds)
+            : null;
+        return new RateLimitNotice(Text(info, "status") ?? "", resets, Text(info, "rateLimitType"));
     }
 
     private static SessionStarted ParseInit(JsonElement root)

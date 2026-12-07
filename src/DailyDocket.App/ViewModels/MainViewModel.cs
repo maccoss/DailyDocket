@@ -44,6 +44,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private Func<string>? _captureContext;
     private readonly System.Windows.Threading.DispatcherTimer _countdown = new() { Interval = TimeSpan.FromSeconds(1) };
 
+    /// <summary>Fires when Claude's usage limit resets: clears the banner and syncs at once.</summary>
+    private readonly System.Windows.Threading.DispatcherTimer _limitReset = new();
+
     public MainViewModel(Store store, JobStore jobs, SyncScheduler scheduler, ConfigSource config, TodoBook book, TodoViewModel todos, AppSettings settings,
         OutboxStore outbox, OutboxWorker worker, Drafter drafter, ILogger<MainViewModel> log, SharedJobs shared, SettingsStore settingsStore)
     {
@@ -122,6 +125,32 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         });
         _scheduler.Finished += finished;
         _detach.Add(() => _scheduler.Finished -= finished);
+
+        // Over Claude's usage limit: one banner saying when it is back, and a sync the moment it is,
+        // rather than a failure at every sync until then.
+        Action limitReached = () => OnUi(() =>
+        {
+            Banner = SetupProblem() ?? FailureBanner();
+            Status = StatusLine(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, _config.Zone).Offset);
+            if (_scheduler.Limit.Until(DateTimeOffset.UtcNow) is { } until)
+            {
+                _limitReset.Stop();
+                _limitReset.Interval = until - DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
+                _limitReset.Start();
+            }
+        });
+        _scheduler.Limit.Changed += limitReached;
+        _detach.Add(() => _scheduler.Limit.Changed -= limitReached);
+        _limitReset.Tick += (_, _) =>
+        {
+            _limitReset.Stop();
+            Banner = SetupProblem() ?? FailureBanner();
+            if (RefreshCommand.CanExecute(null))
+            {
+                RefreshCommand.Execute(null);
+            }
+        };
+        _detach.Add(_limitReset.Stop);
         AttachShared();
     }
 
@@ -1148,7 +1177,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private string StatusLine(TimeSpan offset)
     {
         string When(string job) => _store.LastSuccess(job) is { } t ? t.ToOffset(offset).ToString("h:mmt", CultureInfo.InvariantCulture).ToLowerInvariant() : "never";
-        var connection = _lastSync?.Offline == true ? "Offline" : "Online";
+        var connection = _lastSync?.Offline == true ? "Offline"
+            : _scheduler.Limit.IsLimited(DateTimeOffset.UtcNow) ? "Claude paused"
+            : "Online";
         if (IsSyncing)
         {
             connection = "Syncing";
@@ -1202,7 +1233,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private string? FailureBanner()
     {
-        var failed = _lastSync?.Outcomes.Where(o => !o.Ok).Select(o => o.Detail).Distinct().ToList() ?? [];
+        // The usage limit is said once, first, with when it resets; the runs it refused say the same.
+        var limit = _scheduler.Limit.Describe(DateTimeOffset.UtcNow, _config.Zone);
+        var failed = _lastSync?.Outcomes.Where(o => !o.Ok && o.LimitedUntil is null).Select(o => o.Detail).Distinct().ToList() ?? [];
+        if (limit.Length > 0)
+        {
+            failed.Insert(0, limit);
+        }
+
         if (_dataProblem is { } data)
         {
             failed.Add(data);

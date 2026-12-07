@@ -36,6 +36,17 @@ public sealed record TurnFinished(
     int Turns,
     IReadOnlyList<string> PermissionDenials) : ClaudeEvent;
 
+/// <summary>
+/// Claude Code's report on the account's usage limit, sent with every run (its
+/// <c>rate_limit_event</c>). <see cref="Status"/> is "allowed" while there is room and "rejected"
+/// once the limit is reached; <see cref="ResetsAt"/> is when the limit in <see cref="Window"/>
+/// (five_hour or seven_day) lifts.
+/// </summary>
+public sealed record RateLimitNotice(string Status, DateTimeOffset? ResetsAt, string? Window) : ClaudeEvent
+{
+    public bool Rejected => string.Equals(Status, "rejected", StringComparison.OrdinalIgnoreCase);
+}
+
 /// <summary>The Claude process ended.</summary>
 public sealed record SessionEnded(int ExitCode, string? ErrorOutput) : ClaudeEvent;
 
