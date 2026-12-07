@@ -110,7 +110,9 @@ foreach ($build in $Builds) {
     foreach ($model in $Models) {
         $name = [IO.Path]::GetFileNameWithoutExtension($model)
         $log = Join-Path $out "$build-$name.log"
-        $serverArgs = @('-m', (Join-Path $Root "models\$model"), '--host', '127.0.0.1', '--port', $Port,
+        # Start-Process joins its arguments with spaces and quotes none of them, so a path with a
+        # space would split (code review, December 2026).
+        $serverArgs = @('-m', "`"$(Join-Path $Root "models\$model")`"", '--host', '127.0.0.1', '--port', $Port,
             '-c', $Context, '-rea', 'off', '--no-webui')
         if ($device) { $serverArgs += @('-dev', $device) }
         if ($build -eq 'cpu') { $serverArgs += @('-ngl', '0') }
@@ -133,7 +135,16 @@ foreach ($build in $Builds) {
                     seed        = 42
                 } | ConvertTo-Json -Depth 5
                 $watch = [Diagnostics.Stopwatch]::StartNew()
-                $r = Invoke-RestMethod "http://127.0.0.1:$Port/v1/chat/completions" -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 1800
+                try {
+                    $r = Invoke-RestMethod "http://127.0.0.1:$Port/v1/chat/completions" -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 1800
+                } catch {
+                    # One failed draft (a timeout, the server falling over) is recorded and the run
+                    # goes on, so the drafts already written still reach the CSV and the Markdown.
+                    Write-Warning "$build / $name / $($thread.name): $($_.Exception.Message)"
+                    $rows.Add([pscustomobject]@{ build = $build; model = $name; thread = $thread.name; load_s = [math]::Round($load, 1); problem = $_.Exception.Message })
+                    if ($process.HasExited) { break }
+                    continue
+                }
                 $wall = $watch.Elapsed.TotalSeconds
                 $draft = [string]$r.choices[0].message.content
                 $t = $r.timings
@@ -149,6 +160,7 @@ foreach ($build in $Builds) {
                     total_s         = [math]::Round($wall, 1)
                     em_dashes       = ([regex]::Matches($draft, [char]0x2014)).Count
                     unknown_link    = $draft -match 'example\.net'
+                    problem         = ''
                     draft           = $draft.Trim()
                 })
                 Write-Host ("   {0}: {1:N1} s to first word, {2:N1} tokens/s" -f $thread.name, ($t.prompt_ms / 1000), $t.predicted_per_second)
@@ -161,7 +173,10 @@ foreach ($build in $Builds) {
     }
 }
 
-$rows | Select-Object * -ExcludeProperty draft | Export-Csv (Join-Path $out 'results.csv')
+# A fixed column list: Export-Csv takes its columns from the first row, and a failure row has fewer
+# (code review, December 2026).
+$columns = 'build', 'model', 'thread', 'load_s', 'prompt_tokens', 'first_word_s', 'words_tokens', 'tokens_per_s', 'total_s', 'em_dashes', 'unknown_link', 'problem'
+$rows | Select-Object $columns | Export-Csv (Join-Path $out 'results.csv')
 
 function Write-Drafts($path, $pick) {
     $md = [System.Text.StringBuilder]::new()
@@ -174,6 +189,12 @@ function Write-Drafts($path, $pick) {
         [void]$md.AppendLine('```')
         foreach ($row in (& $pick ($rows | Where-Object { $_.thread -eq $thread.name }))) {
             [void]$md.AppendLine()
+            if ($row.problem) {
+                [void]$md.AppendLine("## $($row.model) on $($row.build): failed")
+                [void]$md.AppendLine()
+                [void]$md.AppendLine($row.problem)
+                continue
+            }
             [void]$md.AppendLine("## $($row.model) on $($row.build) ($($row.total_s) s)")
             [void]$md.AppendLine()
             [void]$md.AppendLine($row.draft)
@@ -183,12 +204,12 @@ function Write-Drafts($path, $pick) {
     Set-Content $path $md.ToString() -Encoding utf8
 }
 
-# One draft per model to read: the first build that ran it (the GPU, when it was tested).
-Write-Drafts (Join-Path $out 'drafts.md') { param($r) $r | Group-Object model | ForEach-Object { $_.Group[0] } }
+# One draft per model to read: the first build that wrote one (the GPU, when it was tested).
+Write-Drafts (Join-Path $out 'drafts.md') { param($r) $r | Group-Object model | ForEach-Object { @($_.Group | Where-Object { -not $_.problem }) + @($_.Group) | Select-Object -First 1 } }
 Write-Drafts (Join-Path $out 'drafts-all.md') { param($r) $r }
 
 Write-Host ''
-$rows | Where-Object thread | Group-Object build, model | ForEach-Object {
+$rows | Where-Object { $_.thread -and -not $_.problem } | Group-Object build, model | ForEach-Object {
     $g = $_.Group
     [pscustomobject]@{
         build        = $g[0].build
