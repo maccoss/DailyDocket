@@ -233,7 +233,9 @@ public sealed class NightlyJobs
         {
             foreach (var b in failedBriefs)
             {
-                _briefAttempts[b.EventId] = 1;
+                // Refused for Claude's usage limit is not a try: the brief keeps all its attempts for
+                // after the reset (code review, December 2026).
+                _briefAttempts[b.EventId] = b.Outcome.LimitedUntil is null ? 1 : 0;
             }
         }
 
@@ -298,8 +300,9 @@ public sealed class NightlyJobs
         {
             var result = work.Briefs.FirstOrDefault(b => b.EventId == id);
 
-            // No result: the event is no longer due (briefed elsewhere, moved or started).
-            if (result is null || result.Outcome.Ok || ++_briefAttempts[id] >= MaxBriefAttempts)
+            // No result: the event is no longer due (briefed elsewhere, moved or started). A run
+            // refused for Claude's usage limit is not an attempt: the brief waits for the reset.
+            if (result is null || result.Outcome.Ok || (result.Outcome.LimitedUntil is null && ++_briefAttempts[id] >= MaxBriefAttempts))
             {
                 _briefAttempts.Remove(id);
             }
@@ -321,13 +324,15 @@ public sealed class NightlyJobs
     /// <summary>What failed, for the window, in words Mike can act on; null when nothing did.</summary>
     internal static string? Describe(NightlyWork work, bool retried)
     {
+        // A run refused for Claude's usage limit is left out: the banner says that once, with when
+        // it resets, and the work waits for it.
         var parts = new List<string>();
-        if (work.Sweep.FirstOrDefault(o => !o.Ok) is { } sweep)
+        if (work.Sweep.FirstOrDefault(o => !o.Ok && o.LimitedUntil is null) is { } sweep)
         {
             parts.Add($"Last night's search of older mail failed: {sweep.Detail ?? "no reason was given."} It will try again in an hour.");
         }
 
-        var failed = work.Briefs.Where(b => !b.Outcome.Ok).ToList();
+        var failed = work.Briefs.Where(b => !b.Outcome.Ok && b.Outcome.LimitedUntil is null).ToList();
         if (failed.Count > 0)
         {
             var what = failed.Count == 1 ? $"The meeting brief for \"{failed[0].Title}\" could not be written" : $"{failed.Count} meeting briefs could not be written";

@@ -22,6 +22,9 @@ public sealed record JobOutcome(string Job, bool Ok, string? Detail, int Capture
 
     /// <summary>For a send: whether the guard let a claimed call through (so it may have gone out).</summary>
     public bool CallLetThrough { get; init; }
+
+    /// <summary>Set when the run failed because Claude's usage limit is reached: when it resets.</summary>
+    public DateTimeOffset? LimitedUntil { get; init; }
 }
 
 /// <summary>Runs one <see cref="JobPlan"/> as a headless Claude Code session.</summary>
@@ -56,9 +59,20 @@ public sealed class JobRunner
         _log = log ?? (ILogger)NullLogger.Instance;
     }
 
+    /// <summary>Claude's usage limit, as the runs report it. Shared by everything that starts a run.</summary>
+    public UsageLimit Limit { get; } = new();
+
     public async Task<JobOutcome> RunAsync(JobPlan plan, CancellationToken cancellationToken = default)
     {
         var now = DateTimeOffset.UtcNow;
+
+        // Over the limit, every run is refused until it resets: not started at all, so nothing is
+        // recorded as another failure and no Claude process is spent on a sure refusal.
+        if (Limit.Until(now) is { } limited)
+        {
+            return new JobOutcome(plan.Job, false, Limit.Describe(now, Zone()), 0, null) { LimitedUntil = limited };
+        }
+
         var runId = $"{now:yyyyMMdd-HHmmss}-{plan.Job}-{Guid.NewGuid().ToString("N")[..6]}";
         var runDir = Path.Combine(_paths.RunDirectory, runId);
         var captures = Path.Combine(runDir, "captures");
@@ -71,6 +85,8 @@ public sealed class JobRunner
         decimal? cost = null;
         string? failure = null;
         string? finalText = null;
+        string? error = null;
+        RateLimitNotice? notice = null;
         try
         {
             // Without the hook a run still "succeeds" but saves nothing (seen when a test pointed at
@@ -111,6 +127,9 @@ public sealed class JobRunner
                     case SessionStarted s:
                         sessionId = s.SessionId;
                         break;
+                    case RateLimitNotice n:
+                        notice = n;
+                        break;
                     case TurnFinished or SessionEnded:
                         done.TrySetResult(e);
                         break;
@@ -135,6 +154,7 @@ public sealed class JobRunner
             {
                 case TurnFinished { IsError: true } t:
                     cost = t.CostUsd;
+                    error = t.Result;
                     failure = Explain(plan.Job, t.Result);
                     break;
                 case TurnFinished t:
@@ -143,6 +163,7 @@ public sealed class JobRunner
                     finalText = t.Result;
                     break;
                 case SessionEnded ended:
+                    error = ended.ErrorOutput;
                     failure = Explain(plan.Job, ended.ErrorOutput);
                     break;
             }
@@ -163,6 +184,17 @@ public sealed class JobRunner
         {
             _log.LogWarning(e, "Run {RunId} failed to start", runId);
             failure = $"The {plan.Job} sync could not start Claude Code: {e.Message}";
+        }
+
+        // Refused for the usage limit: say when Claude is back rather than quoting the error, and
+        // hold every other run until then. Its watermarks stay put, so nothing is skipped.
+        DateTimeOffset? limitedUntil = null;
+        if ((failure is not null || notice is { Rejected: true }) && UsageLimit.Recognize(notice, error, DateTimeOffset.UtcNow) is { } until)
+        {
+            limitedUntil = until;
+            Limit.Reached(until, notice?.Window);
+            failure = Limit.Describe(DateTimeOffset.UtcNow, Zone());
+            _log.LogWarning("Run {RunId}: Claude's usage limit is reached until {Until:u}", runId, until);
         }
 
         // Whatever happened, keep what was captured: a run stopped halfway still fetched real data.
@@ -193,7 +225,20 @@ public sealed class JobRunner
 
         _store.FinishRun(runId, sessionId, failure is null ? "ok" : "failed", failure, cost is null ? null : (double)cost);
         _log.LogInformation("Run {RunId} finished: {Outcome}, {Captured} captures", runId, failure is null ? "ok" : "failed", captured);
-        return new JobOutcome(plan.Job, failure is null, failure, captured, cost) { FinalText = finalText, CaptureFolder = captures, CallLetThrough = Directory.EnumerateFiles(runDir, "claims.json.used.*").Any() };
+        return new JobOutcome(plan.Job, failure is null, failure, captured, cost) { FinalText = finalText, CaptureFolder = captures, CallLetThrough = Directory.EnumerateFiles(runDir, "claims.json.used.*").Any(), LimitedUntil = limitedUntil };
+    }
+
+    /// <summary>The owner's time zone, for saying when the limit resets.</summary>
+    private TimeZoneInfo Zone()
+    {
+        try
+        {
+            return TimeZoneInfo.FindSystemTimeZoneById(_config().Schedule.TimeZone);
+        }
+        catch (Exception e) when (e is TimeZoneNotFoundException or InvalidTimeZoneException or ArgumentException or InvalidOperationException or IOException)
+        {
+            return TimeZoneInfo.Local;
+        }
     }
 
     /// <summary>
