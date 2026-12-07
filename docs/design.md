@@ -13,7 +13,7 @@ The app keeps a local copy of everything it shows, so reading, triage, writing r
 | pillar (work desktop) | Intel i9-14900K, RTX 4060 Ti 16 GB | 64 GB | win-x64 | NVIDIA GPU (llama.cpp CUDA build) |
 | SpeedyGonzales | AMD Ryzen AI 9 HX 370, Radeon 890M, XDNA 2 NPU | 96 GB | win-x64 | Radeon 890M (llama.cpp Vulkan build) or CPU |
 | Surface Laptop 7 | Snapdragon X Elite, Adreno X1-85 GPU, 45 TOPS Hexagon NPU | 64 GB | win-arm64 | Adreno GPU (llama.cpp OpenCL build) |
-| skiddaw (least used) | Intel i9-12900K | 64 GB | win-x64 | None (always online); runs the nightly sweep and meeting prep |
+| skiddaw (least used) | Intel i9-12900K | 64 GB | win-x64 | CPU, if turned on; runs the nightly sweep and meeting prep |
 
 Hard constraints:
 
@@ -181,7 +181,7 @@ Where it runs on each computer:
 - **Surface Laptop 7 (the one that matters most):** the Adreno X1-85 GPU. llama.cpp's OpenCL backend lists the X1-85 and Windows 11 Arm64 on the Snapdragon X Elite as supported, with Q4_0, Q4_K, Q8_0 and MXFP4 among its supported types ([source](https://github.com/ggml-org/llama.cpp/blob/master/docs/backend/OPENCL.md)). 64 GB of RAM leaves room for more than a 4B model, if a larger one is fast enough.
 - **pillar:** the RTX 4060 Ti through Vulkan.
 - **SpeedyGonzales:** the Radeon 890M through Vulkan, or the CPU.
-- **skiddaw:** none; it is always online.
+- **skiddaw:** the CPU, through the same Vulkan build with no GPU device. It is off by default there, since skiddaw is always online and rarely used for writing, but it works if turned on (for drafting while Claude is over its limit). The i9-12900K has integrated graphics, which shares the CPU's memory and adds little, so a computer with no discrete GPU uses the CPU.
 
 **Which model** is chosen by reading drafts, not benchmarks: `spike/local-model/run-local-model.ps1` has each candidate draft replies to the same synthetic threads with the same prompt as `DraftPlans.Draft`, and records time to the first word and writing speed on the CPU and the GPU. Candidates: Qwen3.5 9B and 4B, Gemma 4 E4B and 26B (Q4_0 where published, since the Adreno backend supports it), and Mistral Small 3.2 24B. Changing the model later is a setting.
 
