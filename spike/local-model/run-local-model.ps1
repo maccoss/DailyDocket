@@ -21,6 +21,7 @@
 .EXAMPLE
   ./run-local-model.ps1
   ./run-local-model.ps1 -Builds opencl,cpu -Models gemma-4-26B_q4_0-it.gguf
+  ./run-local-model.ps1 -Root C:\LocalLLM -Builds opencl,cpu    # the Surface, which has no D: drive
 #>
 param(
     [string]$Root = 'D:\LocalLLM',

@@ -93,7 +93,7 @@ from an installed one's. Publishing the hook with Native AOT needs Visual Studio
 Working day to day: Schedule and To do side by side, the Email and Slack tabs, offline reading, to-dos and Handled marks in git, replies to
 email and Slack through the outbox, RSVPs, Draft with Claude, the nightly deep sweep and meeting
 prep, tray and notifications. Still to come: creating and moving events, and offline drafting with
-a local model (Foundry Local).
+a local model (llama.cpp with Gemma 4 26B).
 
 Release notes for each version are in `release-notes/`.
 
