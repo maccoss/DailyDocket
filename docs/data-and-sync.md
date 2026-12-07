@@ -18,7 +18,7 @@ development copy):
 
 | Path | What it is |
 | --- | --- |
-| `docket.db` | The local cache: SQLite, encrypted with SQLCipher. The key is in Windows Credential Manager on that computer. A file the key cannot open is moved aside (with its `-wal` and `-shm` files) to `docket.db.unreadable-<time>`, never deleted, and a new cache is filled by the next pull. Delete the moved-aside copy once you no longer need it: it still holds mail |
+| `docket.db` | The local cache: SQLite, encrypted with SQLCipher. The key is in Windows Credential Manager on that computer. A file the key cannot open is moved aside (with its `-wal` and `-shm` files) to `docket.db.unreadable-<time>`, and a new cache is filled by the next pull. The moved-aside copy is deleted as soon as the outbox has come back from `outbox.json`, since nothing else in it is irreplaceable. If `outbox.json` is missing or cannot be read, the copy is kept and the log says where; delete it yourself once nothing is missing from the outbox, since it still holds mail. A new key is made only when Credential Manager says there is none; any other error reading the key stops DailyDocket with a message instead |
 | `outbox.json` | Every unsent outbox item, rewritten on each change, encrypted with DPAPI for the Windows account. It survives losing the database |
 | `settings.json` | This computer's settings: models, sync interval, undo window, list order, notifications, beta updates |
 | `repo\` | The clone of the data repository |
@@ -26,7 +26,12 @@ development copy):
 | `logs\` | One log file a day. No message bodies at the normal level |
 
 Inside the cache, raw captures (the connector results exactly as returned) are kept for 14 days,
-so a parser fix can be replayed over real data without pulling again.
+so a parser fix can be replayed over real data without pulling again. Thread reads and the drafts
+list are the exception: each replaces what the one before it stored, so only the newest of each
+(and any that failed to parse) is kept. Threads are reread every 10 to 30 minutes, and keeping
+every read once grew a cache to 2 GB in two weeks. Searches and calendar lists are all kept, since
+a later search can leave out a message only an earlier one holds. The purge runs after each sync
+and gives the freed space back to the disk.
 
 ## The data repository
 
