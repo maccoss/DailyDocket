@@ -43,8 +43,9 @@ public sealed class OutboxStore : IOutboxStore
     /// <remarks>
     /// Nothing can come back from that file: the key that would open it is gone, or the file is
     /// damaged. The one thing in it that a pull cannot rebuild is the outbox, so it is deleted only
-    /// once the outbox has come back from outbox.json, or there was never an outbox to bring back.
-    /// Kept, it would only be a copy of the mail left on the disk.
+    /// once the outbox has come back from outbox.json. With no outbox.json it is kept: a change is
+    /// saved to the database before the export is written, so a missing export does not prove
+    /// there was nothing to bring back (code review, December 2026).
     /// </remarks>
     public bool DiscardedAside { get; }
 
@@ -53,13 +54,12 @@ public sealed class OutboxStore : IOutboxStore
     /// items (the database could not be read, or was deleted): bring them back. Anything that was
     /// mid-send comes back held, never queued, so it cannot go twice.
     /// </summary>
-    /// <param name="complete">False when the outbox may be missing items: no export path was given, or the export could not be read.</param>
+    /// <param name="complete">True only when the export was read and every item in it is back (or the database already had its outbox).</param>
     private int RestoreFromExport(out bool complete)
     {
-        complete = _exportPath is not null;
+        complete = false;
         if (_exportPath is null || !File.Exists(_exportPath))
         {
-            // No export file: the outbox was never used on this computer (each change rewrites it).
             return 0;
         }
 
@@ -67,6 +67,7 @@ public sealed class OutboxStore : IOutboxStore
         {
             if (c.ExecuteScalar<long>("SELECT COUNT(*) FROM outbox_item") > 0)
             {
+                complete = true;
                 return 0;
             }
         }
@@ -78,18 +79,23 @@ public sealed class OutboxStore : IOutboxStore
         }
         catch (JsonException)
         {
-            complete = false;
             return 0; // An unreadable export is left as it is for Mike to look at.
         }
 
-        foreach (var item in items ?? [])
+        if (items is null)
+        {
+            return 0; // "null" is not an outbox: treated like an unreadable export.
+        }
+
+        foreach (var item in items)
         {
             Save(item.Status is OutboxStatus.Sending or OutboxStatus.Queued
                 ? item with { Status = OutboxStatus.Held, Problem = "Restored after DailyDocket's local database had to be rebuilt. Check the conversation, then send again or discard." }
                 : item);
         }
 
-        return items?.Count ?? 0;
+        complete = true;
+        return items.Count;
     }
 
     public void Save(OutboxItem item)

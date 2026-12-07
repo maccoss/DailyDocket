@@ -473,12 +473,17 @@ public sealed class Store
     /// </summary>
     /// <remarks>
     /// <para>
-    /// A capture is superseded when a later capture of the same call (the same tool with the same
-    /// input) parsed. Threads are read again every 10 to 30 minutes, and each read stored the whole
-    /// thread, so two weeks of captures held about 66,000 reads of 530 threads: 1.8 GB of a 2 GB
-    /// cache (December 2026). Only the newest read of each call is needed to replay a parser fix,
-    /// since a newer read replaces what an older one stored. A capture that failed to parse is kept
-    /// for its 14 days whatever came after: that is the one a parser fix is for.
+    /// A thread read or a drafts list is superseded when a later capture of the same call (the
+    /// same tool with the same input) parsed. Threads are read again every 10 to 30 minutes, and
+    /// each read stored the whole thread, so two weeks of captures held about 66,000 reads of 530
+    /// threads: 1.8 GB of a 2 GB cache (December 2026). Those two replace what an earlier capture
+    /// stored (a thread's messages, the whole drafts list), so replaying the newest gives the same
+    /// result. Searches do not: a Slack or Gmail search is bounded and newest first, applying one
+    /// only adds rows, and a later one can leave out a message an earlier one stored, so its
+    /// capture is the only source for replaying a parser fix over that message. Calendar lists
+    /// replace their window only when the answer was a single page, so they are kept too. A
+    /// capture that failed to parse is kept for its 14 days whatever came after: that is the one a
+    /// parser fix is for.
     /// </para>
     /// <para>
     /// Deleted rows only free pages inside the file. The cache is switched to incremental
@@ -493,10 +498,10 @@ public sealed class Store
             """
             SELECT id FROM raw_capture
             WHERE captured_utc < @cutoff
-               OR (error IS NULL AND parsed_utc IS NOT NULL
-                   AND id NOT IN (SELECT MAX(id) FROM raw_capture WHERE error IS NULL GROUP BY tool_name, tool_input))
+               OR (error IS NULL AND parsed_utc IS NOT NULL AND tool_name IN @replacing
+                   AND id NOT IN (SELECT MAX(id) FROM raw_capture WHERE error IS NULL AND tool_name IN @replacing GROUP BY tool_name, tool_input))
             """,
-            new { cutoff = DocketDatabase.Iso(now - CaptureLifetime) }).ToList();
+            new { cutoff = DocketDatabase.Iso(now - CaptureLifetime), replacing = ReplacingTools }).ToList();
 
         // In small batches, each its own transaction: the first purge of a grown cache removed
         // 77,000 captures, and as one statement it held the write lock for 89 seconds, long enough
@@ -510,6 +515,9 @@ public sealed class Store
         _db.Reclaim(c);
         return removed;
     }
+
+    /// <summary>Tools whose result replaces what an earlier call with the same input stored.</summary>
+    private static readonly string[] ReplacingTools = [ConnectorTools.GetThread, ConnectorTools.ListDrafts];
 
     /// <summary>How many captures one purge transaction deletes.</summary>
     internal const int PurgeBatch = 200;

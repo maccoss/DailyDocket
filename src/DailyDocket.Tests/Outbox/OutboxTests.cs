@@ -301,17 +301,41 @@ public sealed class OutboxTests : IDisposable
     }
 
     [Fact]
-    public void A_database_the_key_cannot_open_is_deleted_when_there_was_never_an_outbox()
+    public void A_database_the_key_cannot_open_is_deleted_when_its_export_held_an_empty_outbox()
+    {
+        var path = Path.Combine(_dir, "docket.db");
+        var export = Path.Combine(_dir, "outbox.json");
+        var first = new OutboxStore(DocketDatabase.Open(path, "old-key"), export);
+        first.Save(Email(OutboxStatus.Draft));
+        first.Delete("o1");
+        SqliteConnection.ClearAllPools();
+
+        var again = new OutboxStore(DocketDatabase.Open(path, "new-key"), export);
+
+        again.Restored.ShouldBe(0);
+        again.DiscardedAside.ShouldBeTrue();
+        Directory.EnumerateFiles(_dir, "docket.db.unreadable-*").ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(null)] // no outbox.json: a change reaches the database before the export, so this proves nothing
+    [InlineData("null")]
+    public void A_database_the_key_cannot_open_is_kept_without_an_export_that_lists_the_outbox(string? exportText)
     {
         var path = Path.Combine(_dir, "docket.db");
         var export = Path.Combine(_dir, "outbox.json");
         DocketDatabase.Open(path, "old-key");
         SqliteConnection.ClearAllPools();
+        if (exportText is not null)
+        {
+            File.WriteAllText(export, exportText);
+        }
 
-        var again = new OutboxStore(DocketDatabase.Open(path, "new-key"), export);
+        var db = DocketDatabase.Open(path, "new-key");
+        var again = new OutboxStore(db, export);
 
-        again.DiscardedAside.ShouldBeTrue();
-        Directory.EnumerateFiles(_dir, "docket.db.unreadable-*").ShouldBeEmpty();
+        again.DiscardedAside.ShouldBeFalse();
+        File.Exists(db.MovedAside).ShouldBeTrue();
     }
 
     [Fact]

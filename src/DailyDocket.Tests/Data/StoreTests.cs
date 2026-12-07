@@ -38,6 +38,7 @@ public sealed class StoreTests : IDisposable
     private const string Search = "mcp__claude_ai_Gmail__search_threads";
     private const string GetThread = "mcp__claude_ai_Gmail__get_thread";
     private const string Drafts = "mcp__claude_ai_Gmail__list_drafts";
+    private const string SlackSearch = "mcp__claude_ai_Slack__slack_search_public_and_private";
 
     [Fact]
     public void The_database_is_encrypted()
@@ -328,6 +329,21 @@ public sealed class StoreTests : IDisposable
             ("""{"threadId":"thread-a"}""", DailyDocket.Data.DocketDatabase.Iso(Now)!, false),
         ]);
         _store.PurgeCaptures(Now).ShouldBe(0);
+    }
+
+    [Fact]
+    public void Purging_keeps_every_search_since_a_later_one_can_leave_out_what_an_earlier_one_stored()
+    {
+        var search = Fixture.Read("gmail-search-summary.json");
+        IngestAt(Now.AddHours(-2), Search, new { query = "in:inbox" }, search);
+        IngestAt(Now.AddHours(-1), Search, new { query = "in:inbox" }, search);
+        var slack = new JsonObject { ["results"] = Fixture.Read("slack-search.txt"), ["pagination_info"] = "" }.ToJsonString();
+        IngestAt(Now.AddHours(-1), SlackSearch, new { query = "to:me" }, slack);
+        IngestAt(Now, SlackSearch, new { query = "to:me" }, slack);
+
+        _store.PurgeCaptures(Now).ShouldBe(0);
+        Captures().Count.ShouldBe(4);
+        Captures().ShouldAllBe(c => !c.Failed); // kept because they are searches, not because they failed
     }
 
     [Fact]
