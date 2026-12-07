@@ -38,8 +38,9 @@ Computers not named there never take part in the nightly jobs.
   mail and Slack together, then triage of new or changed conversations.
 - **Sends its own outbox.** A reply written on the laptop is sent by the laptop. Once sent, it
   becomes a Handled mark in git, so the conversation leaves the list on every computer.
-- **Syncs the data repository** a few seconds after each change and with every sync: to-dos,
-  Handled marks, verdicts, briefs and the nightly lease.
+- **Syncs the data repository** four seconds after each change, at startup, on **Refresh**, and
+  when a nightly job is due: to-dos, Handled marks, verdicts, briefs and the nightly lease. The
+  15-minute connector pulls do not sync it by themselves.
 - **Reads shared verdicts before triage.** A conversation Claude already judged on another computer
   is not judged (and paid for) again.
 - **Updates itself** from GitHub Releases, each from its own channel: the x64 computers take x64

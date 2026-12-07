@@ -18,11 +18,11 @@ development copy):
 
 | Path | What it is |
 | --- | --- |
-| `docket.db` | The local cache: SQLite, encrypted with SQLCipher. The key is in Windows Credential Manager on that computer. A file the key cannot open is deleted and refilled |
+| `docket.db` | The local cache: SQLite, encrypted with SQLCipher. The key is in Windows Credential Manager on that computer. A file the key cannot open is moved aside (with its `-wal` and `-shm` files) to `docket.db.unreadable-<time>`, never deleted, and a new cache is filled by the next pull. Delete the moved-aside copy once you no longer need it: it still holds mail |
 | `outbox.json` | Every unsent outbox item, rewritten on each change, encrypted with DPAPI for the Windows account. It survives losing the database |
 | `settings.json` | This computer's settings: models, sync interval, undo window, list order, notifications, beta updates |
 | `repo\` | The clone of the data repository |
-| `runs\` | One folder per Claude run: its captures, its settings and, for a send, its claim. Deleted after two hours |
+| `runs\` | One folder per Claude run: its captures, its settings and, for a send, its claim. Folders more than two hours old are removed when the next run starts, so the last runs' captures can stay longer if the app is closed or Claude is paused |
 | `logs\` | One log file a day. No message bodies at the normal level |
 
 Inside the cache, raw captures (the connector results exactly as returned) are kept for 14 days,
@@ -72,11 +72,14 @@ for that reason.
 `DataSync` keeps the clone in step with GitHub, and git does the work offline: each computer
 commits locally and pushes when it can.
 
-1. **A change commits at once**, and is pushed four seconds after the last edit, so a burst of
-   edits is one commit. Every sync also pulls and pushes.
-2. **Rebase, never merge:** the computer fetches, replays its own commits on top of GitHub's, and
+1. **A change is written to its file at once,** so nothing is lost if the app closes. Four seconds
+   after the last edit it is committed, then pulled and pushed, so a burst of edits is one commit.
+2. **The repository also syncs** at startup, on **Refresh**, and when a nightly job is due. The
+   15-minute connector pulls do not sync git by themselves; another computer's edits arrive with
+   the next of these, or with this computer's own next change.
+3. **Rebase, never merge:** the computer fetches, replays its own commits on top of GitHub's, and
    pushes. Nothing is ever force-pushed.
-3. **Offline,** the commit waits and goes with the next sync.
+4. **Offline,** the commit waits and goes with the next sync.
 
 ### When two computers changed the same file
 

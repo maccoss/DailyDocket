@@ -22,7 +22,7 @@ flowchart LR
     Core <--> Git
     Core -- starts --> Claude
     Claude <--> Connectors
-    Claude -- every connector result --> Hook
+    Claude -- connector results<br/>(not meeting prep's) --> Hook
     Hook -- saved verbatim --> DB
     Git <-- push and pull --> GitHub
 ```
@@ -48,21 +48,30 @@ Every fetch and every send is one `claude -p` run, started by `JobRunner` with t
 Claude Code sign-in. Each run is fenced in:
 
 - **An empty folder of its own** under `%LOCALAPPDATA%\DailyDocket\runs`, outside any repository,
-  so Claude Code finds no `CLAUDE.md`. Deleted two hours later.
+  so Claude Code finds no `CLAUDE.md`. Folders more than two hours old are removed when the next
+  run starts, so after the app closes, or while Claude is paused, the last runs' captures stay on
+  disk until then.
 - **`--setting-sources local`**, so the owner's own Claude settings and hooks do not apply; the
   run's hooks come only from its own settings file.
 - **`--permission-mode dontAsk`** with an explicit allowlist: anything not listed is refused
-  without asking. Every built-in tool that touches files, the shell or the web is disallowed.
+  without asking. Every built-in tool that touches files, the shell or the web is disallowed. The
+  one exception is the send tool in a send run: it is deliberately left off the allowlist and runs
+  only because the send guard explicitly allows it. A hook that crashes or times out does not block
+  a call in Claude Code, so an allowlisted send tool would go through unchecked if the guard
+  failed; off the allowlist, it is refused.
 - **No inherited `CLAUDE*` or `ANTHROPIC*` variables**, and `--no-session-persistence`, so no
   transcript of the mail it read is kept.
 
 ### The model decides what to fetch; it never retypes what it fetched
 
-A `PostToolUse` hook (`DailyDocket.Hook.exe capture`) receives every connector result and saves it
-verbatim. For pulls, it then replaces the result with a short receipt (ids, counts, the next page
+A `PostToolUse` hook (`DailyDocket.Hook.exe capture`) receives every connector result of a pull,
+triage or send run and saves it verbatim. For pulls, it then replaces the result with a short receipt (ids, counts, the next page
 token) before Claude sees it, so a sweep of 200 threads costs paging decisions, not 200 email
 bodies. C# parsers turn the saved captures into rows. No output tokens are spent copying mail, and
 no message is ever paraphrased.
+
+Meeting prep is the exception: capture is off for its runs. Claude has to read what it finds in
+order to summarize it, and old threads it reads for a brief must not turn up on the Email tab.
 
 What the model does write goes through the app's own MCP server (`AppToolServer`: 127.0.0.1, a
 random port, a fresh token per run), whose tools are typed and validated: record a verdict, hand
@@ -80,9 +89,15 @@ out the next conversation to judge, save a meeting brief.
 | Deep sweep | Nightly, on one computer | Haiku, then Sonnet for triage | 90 days of older mail | Verdicts, shared through git |
 | Meeting prep | Nightly, a midday catch-up, and **Prep now** | Sonnet | Calendar, Gmail and Drive read tools | `write_brief`, shared through git |
 
-Watermarks keep pulls small: each pull asks only for what changed since the last one, with a full
-sweep every six hours. Gmail search returns at most 50 threads, ranked by relevance, so mail is
-searched one day at a time.
+What each pull asks for:
+
+- **Calendar** reads the whole schedule range (today through the configured number of days) every
+  time.
+- **Mail and Slack** normally search from two days before today. Every six hours a full sweep
+  searches the whole configured window instead; a watermark records when the last sweep started,
+  to decide when the next is due. It is not a "changed since" cursor.
+- **Gmail search returns at most 50 threads,** ranked by relevance, so mail is searched one day at
+  a time.
 
 ## Sending
 
@@ -118,8 +133,9 @@ Three rules make this safe to automate:
   thread and body, byte for byte. Claude cannot reword, add a recipient, or send twice. A guard
   that fails or cannot start blocks the call.
 - **Readers cannot send; senders cannot read.** Pull, triage, sweep and prep runs have no send
-  tools. The send run sees ids, never message bodies, so an email written to steer Claude has
-  nothing to steer.
+  tools. The send run is given only the call to make (your own reply, with its recipients and
+  thread id) and has no read tools, so it never sees the conversation or anything anyone else
+  wrote. An email written to steer Claude has nothing to steer.
 - **No double sends.** An item found in Sending at startup (the computer slept mid-send) is held
   for you to check, never resent blindly.
 
