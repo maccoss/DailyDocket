@@ -233,7 +233,9 @@ public sealed class NightlyJobs
         {
             foreach (var b in failedBriefs)
             {
-                _briefAttempts[b.EventId] = 1;
+                // Refused for Claude's usage limit is not a try: the brief keeps all its attempts for
+                // after the reset (code review, December 2026).
+                _briefAttempts[b.EventId] = b.Outcome.LimitedUntil is null ? 1 : 0;
             }
         }
 

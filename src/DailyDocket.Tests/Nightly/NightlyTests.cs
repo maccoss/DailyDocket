@@ -366,6 +366,41 @@ public sealed class NightlyTests
     }
 
     [Fact]
+    public async Task A_brief_refused_for_the_usage_limit_keeps_all_its_tries_for_after_the_reset()
+    {
+        var store = new FakeLease(new JobLease("skiddaw", Local(22, 12, 35), Local(23, 2), Local(22, 2, 5), Local(22, 12, 35)));
+        var now = Local(23, 2, 3);
+        var requests = new List<NightlyRequest>();
+        var jobs = new NightlyJobs(store, () => new DocketConfig { Nightly = Config() }, () => now, "skiddaw",
+            (request, _) =>
+            {
+                requests.Add(request);
+                IReadOnlyList<JobOutcome> sweep = request.OnlyEvents is null ? [new JobOutcome("deep", true, null, 3, 0.1m)] : [];
+
+                // The slot's run and the first retry are refused for the limit; later tries fail for real.
+                IReadOnlyList<PrepResult> briefs = requests.Count <= 2
+                    ? [Limited("e2")]
+                    : [Brief("e2", false)];
+                return Task.FromResult(new NightlyWork(sweep, briefs));
+            })
+        { IsOnline = () => true };
+
+        await jobs.TickAsync(TestContext.Current.CancellationToken);
+        for (var hour = 3; hour <= 9; hour++)
+        {
+            now = Local(23, hour, 10);
+            await jobs.TickAsync(TestContext.Current.CancellationToken);
+        }
+
+        // Two refusals that were not tries, then MaxBriefAttempts real ones.
+        requests.Count.ShouldBe(2 + NightlyJobs.MaxBriefAttempts);
+        jobs.PendingBriefRetries.ShouldBeEmpty();
+    }
+
+    private static PrepResult Limited(string id) =>
+        new(id, $"Meeting {id}", new JobOutcome("prep", false, "Claude's five-hour usage limit is reached.", 0, null) { LimitedUntil = Local(23, 3) });
+
+    [Fact]
     public async Task Closing_mid_run_withdraws_the_claim_on_disk_without_syncing()
     {
         var store = new FakeLease(new JobLease("skiddaw", Local(22, 12, 35), Local(23, 2), Local(22, 2, 5), Local(22, 12, 35)));

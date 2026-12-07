@@ -68,26 +68,21 @@ public sealed partial class UsageLimit
     /// </summary>
     public static DateTimeOffset? Recognize(RateLimitNotice? notice, string? error, DateTimeOffset now)
     {
-        DateTimeOffset? Reset(DateTimeOffset? at) => at is { } t && t > now ? t : now + UnknownResetWait;
-
-        if (notice is { Rejected: true })
-        {
-            return Reset(notice.ResetsAt);
-        }
-
         var text = error ?? "";
-        if (!LimitWords().IsMatch(text))
+        if (notice is not { Rejected: true } && !LimitWords().IsMatch(text))
         {
             return null;
         }
 
-        // Older Claude Code ended its message with the reset time: "...usage limit reached|1796616000".
-        if (EpochSuffix().Match(text) is { Success: true } m && long.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds))
-        {
-            return Reset(DateTimeOffset.FromUnixTimeSeconds(seconds));
-        }
-
-        return Reset(notice?.ResetsAt);
+        // The first usable time wins: the report's, then the one older Claude Code put at the end of
+        // its message ("...usage limit reached|1796616000"). A report with no time, or one already
+        // past, must not hide a good time in the error (code review, December 2026).
+        DateTimeOffset? Usable(DateTimeOffset? at) => at is { } t && t > now ? t : null;
+        DateTimeOffset? fromError = EpochSuffix().Match(text) is { Success: true } m
+            && long.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds)
+            ? DateTimeOffset.FromUnixTimeSeconds(seconds)
+            : null;
+        return Usable(notice?.ResetsAt) ?? Usable(fromError) ?? now + UnknownResetWait;
     }
 
     /// <summary>What the banner and a refused run say: which limit, and when Claude is back.</summary>

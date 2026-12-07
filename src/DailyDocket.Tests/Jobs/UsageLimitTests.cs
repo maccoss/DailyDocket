@@ -42,6 +42,10 @@ public sealed class UsageLimitTests
 
         // A reset time already past is never trusted: it would retry at once, forever.
         UsageLimit.Recognize(new RateLimitNotice("rejected", Now.AddMinutes(-1), "five_hour"), null, Now).ShouldBe(Now + UsageLimit.UnknownResetWait);
+
+        // A report with no usable time does not hide a good one in the error.
+        UsageLimit.Recognize(new RateLimitNotice("rejected", null, "five_hour"), $"usage limit reached|{reset.ToUnixTimeSeconds()}", Now).ShouldBe(reset);
+        UsageLimit.Recognize(new RateLimitNotice("rejected", Now.AddMinutes(-1), "five_hour"), $"usage limit reached|{reset.ToUnixTimeSeconds()}", Now).ShouldBe(reset);
     }
 
     [Fact]
