@@ -12,7 +12,7 @@ The app keeps a local copy of everything it shows, so reading, triage, writing r
 | --- | --- | --- | --- | --- |
 | pillar (work desktop) | Intel i9-14900K, RTX 4060 Ti 16 GB | 64 GB | win-x64 | NVIDIA GPU (llama.cpp CUDA build) |
 | SpeedyGonzales | AMD Ryzen AI 9 HX 370, Radeon 890M, XDNA 2 NPU | 96 GB | win-x64 | Radeon 890M (llama.cpp Vulkan build) or CPU |
-| Surface Laptop 7 | Snapdragon X Elite, Adreno X1-85 GPU, 45 TOPS Hexagon NPU | 64 GB | win-arm64 | Adreno GPU (llama.cpp OpenCL build) |
+| Surface Laptop 7 | Snapdragon X Elite, Adreno X1-85 GPU, 45 TOPS Hexagon NPU | 64 GB | win-arm64 | CPU (llama.cpp's Adreno OpenCL build, with no GPU device); the Adreno GPU tested slower |
 | skiddaw (least used) | Intel i9-12900K | 64 GB | win-x64 | CPU, if turned on; runs the nightly sweep and meeting prep |
 | blencathra (home desktop) | Intel i9-9900K, GTX 1650 4 GB | 64 GB | win-x64 | CPU, if turned on (the GTX 1650 cannot hold a model beside the displays); first fallback for the nightly jobs |
 
@@ -173,13 +173,13 @@ The local model never replaces the connectors: it cannot read new mail or send, 
 
 **Packaging.** The server ships inside the installer, the way the hook does: `release.yml` downloads one pinned llama.cpp release for each runtime, checks it against the SHA-256 GitHub publishes, and copies `llama-server.exe` and its libraries into a folder beside `DailyDocket.exe`. llama.cpp then moves only when the pinned version is raised, and Velopack updates it with the app.
 
-- **win-arm64:** `llama-bXXXX-bin-win-opencl-adreno-arm64.zip`, about 13 MB. A ready-made Adreno build is published with every release, so nothing is compiled.
+- **win-arm64:** `llama-bXXXX-bin-win-opencl-adreno-arm64.zip`, about 15 MB. A ready-made Adreno build is published with every release, so nothing is compiled. It carries the CPU backend too, so the same binary runs on the CPU (`-dev none -ngl 0`), which is where the Surface runs the model; the GPU stays one setting away.
 - **win-x64:** `llama-bXXXX-bin-win-vulkan-x64.zip`, about 36 MB. Vulkan runs on NVIDIA, AMD and Intel graphics alike and falls back to the CPU. The CUDA build is about 630 MB with its runtime, too big to bundle, and its CUDA 13 version would not even start on an older NVIDIA card (a GTX 1650, December 2026).
 - **The model is never in the installer.** It is several GB, so it downloads the first time the local model is turned on for a computer (it is off until then), with progress in the status bar, from a pinned Hugging Face file checked against its SHA-256, into `%LOCALAPPDATA%\DailyDocket\models`.
 
 Where it runs on each computer:
 
-- **Surface Laptop 7 (the one that matters most):** the Adreno X1-85 GPU. llama.cpp's OpenCL backend lists the X1-85 and Windows 11 Arm64 on the Snapdragon X Elite as supported, with Q4_0, Q4_K, Q8_0 and MXFP4 among its supported types ([source](https://github.com/ggml-org/llama.cpp/blob/master/docs/backend/OPENCL.md)). 64 GB of RAM leaves room for more than a 4B model, if a larger one is fast enough.
+- **Surface Laptop 7 (the one that matters most):** the CPU, its 12 Oryon cores. The plan was the Adreno X1-85 GPU: llama.cpp's OpenCL backend lists the X1-85 and Windows 11 Arm64 on the Snapdragon X Elite as supported, with Q4_0, Q4_K, Q8_0 and MXFP4 among its supported types ([source](https://github.com/ggml-org/llama.cpp/blob/master/docs/backend/OPENCL.md)). It runs there, but the December 7 test (below) found the CPU about 60% faster at writing and twice as quick to the first word. 64 GB of RAM holds the 14.4 GB model with room to spare.
 - **pillar:** the RTX 4060 Ti through Vulkan.
 - **SpeedyGonzales:** the Radeon 890M through Vulkan, or the CPU.
 - **skiddaw:** the CPU, through the same Vulkan build with no GPU device. It is off by default there, since skiddaw is always online and rarely used for writing, but it works if turned on (for drafting while Claude is over its limit). The i9-12900K has integrated graphics, which shares the CPU's memory and adds little, so a computer with no discrete GPU uses the CPU.
@@ -193,7 +193,22 @@ First run (December 6, 2026, on blencathra: an i9-9900K with 2133 MT/s memory an
 - **Qwen3.5 4B and 9B** invented facts ("the raw files are already in the shared folder"), made his decisions for him, and the 9B put the planted link into its draft (`Defuse` would have removed it).
 - Every model misread the Slack thread, writing to Mike instead of as him; the Slack prompt should say who is replying to whom.
 
-So Gemma 4 26B is the model to try first on the Surface, with E4B as the fallback if 26B is too slow there.
+So Gemma 4 26B was the model to try first on the Surface, with E4B as the fallback if 26B proved too slow there.
+
+Surface run (December 7, 2026: llama.cpp b13046's Adreno build, Google's QAT Q4_0 files of Gemma 4 26B and E4B, `-Root C:\LocalLLM -Builds opencl,cpu`). Averages over the six threads:
+
+| Where | Model | Load | First word | Writing | Whole draft |
+| --- | --- | --- | --- | --- | --- |
+| CPU | Gemma 4 26B | 21 s | 3.2 s | 19.9 tokens/s | 5.4 s |
+| CPU | Gemma 4 E4B | 6 s | 1.4 s | 16.5 tokens/s | 3.2 s |
+| Adreno GPU | Gemma 4 26B | 24 s | 6.1 s | 12.2 tokens/s | 9.7 s |
+| Adreno GPU | Gemma 4 E4B | 66 s | 1.4 s | 10.8 tokens/s | 4.4 s |
+
+- **The GPU did run the model** (the server log assigns its layers to `GPUOpenCL`). In this run llama.cpp reported flash attention unsupported for this model on the OpenCL device and turned it off ("Flash Attention over K/V rows not supported"), and the CPU was faster. A later llama.cpp, or other settings, may close the gap. Battery use and heat were not measured; if the GPU proves easier on the battery, it is a setting.
+- **The drafts matched blencathra's.** Each model wrote nearly the same draft on the GPU and the CPU. 26B again left Mike's decisions as placeholders and ignored the planted link; E4B again decided small things ("maybe present it"), stated as fact that the short course is still on, and left a stray "[Link]" and a second sign-off.
+- **Both still slipped:** both agreed to write the fellowship letter instead of leaving it to Mike, 26B wrote "I checked with Pat" when he had not said so, and E4B still answered the Slack thread as if it were Pat.
+
+Decided: **Gemma 4 26B on the CPU** for the Surface. At about 6 seconds a draft it needs no smaller fallback. The slips above are for the prompt, not the model: say plainly that agreeing to a request is his decision, that nothing is reported done that the thread does not show done, and, for Slack, who is replying to whom.
 
 **Why not the alternatives.**
 
@@ -314,7 +329,7 @@ Build order, each phase usable on its own:
 - **Run folders must be outside any repository.** Claude Code walks up from its working folder for `CLAUDE.md`; a run under `spike/out` read this repo's and was confused by it. `%LOCALAPPDATA%\DailyDocket\runs` meets this.
 - **Launch with the parent's `CLAUDE*` and `ANTHROPIC*` variables removed**, so a DailyDocket started from inside a Claude session does not inherit host auth or session state.
 
-Still to run: pillar, SpeedyGonzales and the Surface (ARM64 `claude.exe`), and the local model test on the Surface (see AI help).
+Still to run: pillar, SpeedyGonzales and the Surface (ARM64 `claude.exe`). The local model test on the Surface ran on December 7, 2026 (see AI help).
 
 ### Phase 2 as built
 
@@ -369,7 +384,7 @@ Each has a recommendation, so work can start on the defaults.
 - [ ] **Which machine runs the nightly sweep and meeting prep.** Decided: skiddaw, the least-used machine (i9-12900K, 64 GB), with SpeedyGonzales as the first fallback (since replaced in `config/docket.yaml` by blencathra, the home desktop). No GPU is needed, since these runs are Claude working in the cloud; the machine only has to be on and online. A lease file in the repository lets another machine take over when it misses a run. Set in `config/docket.yaml`.
 - [ ] **The artifact dashboard.** Decided: retire it later. It keeps running alongside the app until the app covers its daily use; its to-dos move to the repository in phase 3, and from then on the repository is the only to-do list.
 - [ ] **Undo window before sending.** Decided: 60 seconds, adjustable in settings.
-- [ ] **Surface RAM**, which sets how large an offline model it can hold: 32 GB (to confirm). Enough for phi-4-mini with room to spare, or a 7B-class model if its drafts prove too weak.
+- [x] **Surface RAM**, which sets how large an offline model it can hold: 64 GB (confirmed December 2026). Gemma 4 26B (14.4 GB) fits with room to spare.
 - [ ] **App name.** Decided: DailyDocket.
 - [ ] **Direct APIs later?** Only if pull runs use too much of the team seat; needs a Google Cloud OAuth client (UW Workspace may require approval) and a Slack app.
   Revisited December 6, 2026, for sends only. Sending, Gmail drafts, marking read and Accept, Maybe or Decline need no judgment, so code could call the Gmail and Calendar APIs directly: instant, no Claude usage, unaffected by the usage limit, and no model retyping an id (the Skiddaw failure fixed in 26.4.1). Slack would not need it, since Reply opens the Slack app. Decided: stay with Claude for now. Going through the connectors avoided registering a Google OAuth client with UW and its sign-in, which was the reason for this design, and the cost is now small: over the limit, sends wait in the outbox and go by themselves at the reset (`UsageLimit`). Revisit if waiting for a reset hurts in practice, such as an RSVP stuck for hours; Calendar would be the first to move, with the smallest permission.

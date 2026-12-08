@@ -90,10 +90,12 @@ It would run in llama.cpp's `llama-server` on each computer, on whatever that co
 
 | Computer | Where the model would run |
 | --- | --- |
-| Surface Laptop 7 | The Adreno GPU (llama.cpp's OpenCL build), or the CPU |
+| Surface Laptop 7 | The CPU, which tested faster than the Adreno GPU (llama.cpp's OpenCL build) |
 | pillar | The RTX 4060 Ti, through Vulkan |
 | SpeedyGonzales | The Radeon 890M through Vulkan, or the CPU |
 | skiddaw, blencathra | The CPU, if turned on. Off by default, since both are always online |
 
 The first test, on blencathra, favored Gemma 4 26B for the quality of its drafts. The Surface test
-decides which model ships. Details in [design.md](design.md#ai-help-claude-online-a-local-model-offline-or-over-the-limit).
+(December 7, 2026) confirmed it: on the Surface's CPU, 26B starts writing in about 3 seconds and
+finishes a draft in about 6, faster than on its GPU. Gemma 4 26B on the CPU is the Surface's model.
+Details in [design.md](design.md#ai-help-claude-online-a-local-model-offline-or-over-the-limit).

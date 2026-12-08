@@ -67,8 +67,8 @@ which limit (five-hour or weekly) and when Claude will be back; syncing, meeting
 with Claude** wait; anything sent stays queued in the outbox. At the reset it all resumes by itself,
 with a sync at that moment.
 
-**Planned:** a local model (llama.cpp's `llama-server` with a Gemma 4 model, running on the
-computer itself) to draft replies offline or while Claude is paused. The design is in
+**Planned:** a local model (llama.cpp's `llama-server` with Gemma 4 26B, running on the
+computer itself; on the Surface, on its CPU) to draft replies offline or while Claude is paused. The design is in
 [design.md](design.md#ai-help-claude-online-a-local-model-offline-or-over-the-limit); it is not
 built yet.
 
