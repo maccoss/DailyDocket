@@ -85,7 +85,7 @@ out the next conversation to judge, save a meeting brief.
 | Triage | After each pull, one run per new or changed conversation (at most 10 a sync) | Sonnet | The one conversation, from the local cache; no connector tools | `record_verdicts` |
 | Send pre-check | Before each email or Slack reply | Haiku | That one conversation, fresh | Nothing |
 | Send | Once the undo window passes (RSVPs at once) | Haiku | Nothing | The one claimed send, through the guard |
-| Draft with Claude | When you press it | Sonnet | The conversation and a few of your sent emails, in the prompt; no tools | Text for the reply box |
+| Draft | When you press it, online and under the usage limit | Sonnet | The conversation and a few of your sent emails, in the prompt; no tools | Text for the reply box |
 | Deep sweep | Nightly, on one computer | Haiku, then Sonnet for triage | 90 days of older mail | Verdicts, shared through git |
 | Meeting prep | Nightly, a midday catch-up, and **Prep now** | Sonnet | Calendar, Gmail and Drive read tools | `write_brief`, shared through git |
 
