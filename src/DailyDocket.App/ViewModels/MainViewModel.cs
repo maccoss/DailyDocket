@@ -162,6 +162,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public TodoViewModel Todos { get; }
 
+    /// <summary>Shows or hides Draft locally in both reply boxes after the tray menu changes the local model.</summary>
+    public void LocalModelChanged()
+    {
+        MailCompose.RefreshLocalModel();
+        SlackCompose.RefreshLocalModel();
+    }
+
     public ComposeViewModel MailCompose { get; }
 
     public ComposeViewModel SlackCompose { get; }

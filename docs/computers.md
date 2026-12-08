@@ -83,12 +83,14 @@ catchUp: 2026-12-06T12:34:08-08:00
 Each computer checks the schedule every ten minutes, and syncs the repository for it only when
 something is due, so the lease costs nothing the rest of the day.
 
-## The local model (planned)
+## The local model
 
-A local model for drafting while offline or while Claude is paused is designed but not built yet.
-It would run in llama.cpp's `llama-server` on each computer, on whatever that computer has:
+A local model drafts replies while offline, while Claude is paused, or when you press **Draft
+locally**. It runs in llama.cpp's `llama-server`, bundled with the app, on whatever each computer
+has. It is off on each computer until a model file is chosen from the tray icon's **Local model**
+menu, since the file is several GB and each computer keeps its own copy:
 
-| Computer | Where the model would run |
+| Computer | Where the model runs |
 | --- | --- |
 | Surface Laptop 7 | The CPU, which tested faster than the Adreno GPU (llama.cpp's OpenCL build) |
 | pillar | The RTX 4060 Ti, through Vulkan |

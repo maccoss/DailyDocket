@@ -52,6 +52,8 @@ src/DailyDocket.Core/        all logic, no UI types                          net
   Sync/                      GitClient (from LabOps); SyncService comes with the to-do repository
   Nightly/                   the nightly jobs' lease (state/lease.yaml), schedule and runner
   Prep/                      meeting prep: event selection, brief files, the per-event runs
+  Drafting/                  draft prompts, reply guides, Claude or the local model (DraftRouting)
+  LocalModel/                llama-server: LlamaServer (start, ask, stop when idle), LocalModelSetup
   Verdicts/                  verdicts shared through git (verdicts/email, verdicts/slack)
   Notifications/             what is new enough to notify about
 src/DailyDocket.Data/        SQLite with SQLCipher: schema, capture ingestion, the tabs' queries
@@ -60,8 +62,8 @@ src/DailyDocket.App/         WPF shell, thin                                 net
 src/DailyDocket.Tests/       xUnit v3 + Shouldly                             net10.0-windows
 ```
 
-Still to come: the to-do repository (phase 3), the outbox and Send (phase 4), and
-`DailyDocket.LocalAI` (Foundry Local behind `IAssistant`, phase 5).
+The local model is llama.cpp's `llama-server`, bundled beside the app in `llama\` by `release.yml`
+(one pinned build per runtime); a development build needs `LocalServerPath` in settings.json.
 
 Code copied from LabOps (`uw-maccosslab/LabOps`, `src/LabOps.Core`) keeps its comments; when a
 fix lands in one copy, consider whether the other needs it.
