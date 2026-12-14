@@ -6,6 +6,14 @@ impact first, empty headings deleted at release.
 
 ## New Features
 
+- Replies could be drafted by a local model on the computer itself, with no connection or Claude
+  usage. **Draft** (formerly Draft with Claude) still asks Claude, and uses the local model when the
+  computer is offline or Claude is over its usage limit; **Draft locally** uses it any time. The
+  note under the reply box says which one wrote the draft. To turn it on, download a model file
+  (Gemma 4 26B is the recommended one) and choose it from the tray icon's **Local model** menu,
+  where **Run on the GPU** is also set. The installer now includes llama.cpp's `llama-server`,
+  which runs the model; it starts with the first local draft and stops 15 minutes after the last.
+
 ## Bug Fixes
 
 ## Performance

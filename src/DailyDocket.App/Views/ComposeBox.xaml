@@ -84,14 +84,19 @@
                 <Button Style="{StaticResource Tool}" Content="Link" ToolTip="Make the selected text a link" Click="OnLink" />
             </StackPanel>
 
-            <!-- Draft with Claude: fills the box for Mike to edit; it never sends. -->
+            <!-- Draft: fills the box for Mike to edit; it never sends. Claude writes it, or the local
+                 model when Claude cannot (offline, over its usage limit); Draft locally asks the local
+                 model whatever the state, and shows once a model file is chosen. -->
             <DockPanel Margin="0,0,0,6">
-                <Button DockPanel.Dock="Right" Content="Draft with Claude" Command="{Binding DraftWithClaudeCommand}" Margin="6,0,0,0"
-                        ToolTip="Claude drafts a reply from this conversation; you edit it and decide whether to send" />
+                <Button DockPanel.Dock="Right" Content="Draft locally" Command="{Binding DraftLocallyCommand}" Margin="6,0,0,0"
+                        Visibility="{Binding HasLocalModel, Converter={StaticResource BoolToVisibility}}"
+                        ToolTip="The local model on this computer drafts a reply; no connection or Claude usage needed" />
+                <Button DockPanel.Dock="Right" Content="Draft" Command="{Binding DraftCommand}" Margin="6,0,0,0"
+                        ToolTip="Claude drafts a reply from this conversation (the local model when you are offline or Claude is over its limit); you edit it and decide whether to send" />
                 <TextBlock DockPanel.Dock="Left" Text="Say" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,6,0" />
                 <TextBox Text="{Binding Guidance, UpdateSourceTrigger=PropertyChanged}" ToolTip="Optional: what the reply should say, e.g. yes, but next week">
                     <TextBox.InputBindings>
-                        <KeyBinding Key="Enter" Command="{Binding DraftWithClaudeCommand}" />
+                        <KeyBinding Key="Enter" Command="{Binding DraftCommand}" />
                     </TextBox.InputBindings>
                 </TextBox>
             </DockPanel>

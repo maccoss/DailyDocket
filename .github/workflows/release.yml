@@ -130,6 +130,55 @@ jobs:
           if ($LASTEXITCODE -ne 2) { throw "The published guard exited $LASTEXITCODE on bad input; expected 2" }
           $global:LASTEXITCODE = 0
 
+      # The local model's server (design, AI help): one pinned llama.cpp release per runtime,
+      # checked against the SHA-256 GitHub published for it, unzipped into llama\ beside the app,
+      # where LocalModelSetup looks. The Adreno build on ARM64 also runs on the CPU, which is where
+      # the Surface runs the model; the Vulkan build on x64 falls back to the CPU without a GPU.
+      # Only llama-server and the libraries it loads are kept. The model is never bundled.
+      # llama.cpp needs the Visual C++ runtime, which a self-contained .NET app does not bring, so
+      # its redistributable DLLs go beside the server (app-local), from Visual Studio's redist
+      # folder for this runtime.
+      - name: Bundle llama-server beside the app
+        shell: pwsh
+        env:
+          LLAMA_BUILD: b13046
+        run: |
+          $assets = @{
+            'win-x64'   = @{ Name = "llama-$env:LLAMA_BUILD-bin-win-vulkan-x64.zip";          Sha = '09c0b06d0ed1ac1a137cf683514c2e627a14dfe7f5ce57ec98aaaf2887171264'; Arch = 'x64' }
+            'win-arm64' = @{ Name = "llama-$env:LLAMA_BUILD-bin-win-opencl-adreno-arm64.zip"; Sha = '35f2f3c57b5f551e3608bcb3ebe16a816fcb4ce2f8c0caf8ee5774774d61be76'; Arch = 'arm64' }
+          }
+          $asset = $assets['${{ matrix.rid }}']
+          $zip = Join-Path $env:RUNNER_TEMP $asset.Name
+          Invoke-WebRequest "https://github.com/ggml-org/llama.cpp/releases/download/$env:LLAMA_BUILD/$($asset.Name)" -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $asset.Sha) { throw "$($asset.Name) has SHA-256 $hash, expected $($asset.Sha)" }
+
+          $llama = 'artifacts/publish/llama'
+          Expand-Archive $zip -DestinationPath $llama -Force
+          Get-ChildItem $llama -File | Where-Object {
+            ($_.Extension -eq '.exe' -and $_.Name -ne 'llama-server.exe') -or ($_.Name -like '*-impl.dll' -and $_.Name -ne 'llama-server-impl.dll')
+          } | Remove-Item
+
+          # Each DLL must be built for this runtime: on Windows on ARM, System32 holds an x64
+          # vcruntime140_1.dll beside the ARM64 vcruntime140.dll (seen on a Surface, December 2026).
+          function Get-PeMachine($path) { $b = [IO.File]::ReadAllBytes($path); [BitConverter]::ToUInt16($b, [BitConverter]::ToInt32($b, 0x3C) + 4) }
+          $machine = @{ 'x64' = 0x8664; 'arm64' = 0xAA64 }[$asset.Arch]
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\$($asset.Arch)\Microsoft.VC14*.CRT" -Directory -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1
+          $source = if ($crt) { $crt.FullName } else { Write-Warning "No Visual C++ redist folder for $($asset.Arch) under $vs; using System32's copies"; "$env:SystemRoot\System32" }
+          foreach ($name in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'msvcp140_atomic_wait.dll') {
+            $path = Join-Path $source $name
+            if ((Test-Path $path) -and (Get-PeMachine $path) -eq $machine) { Copy-Item $path $llama }
+          }
+          foreach ($name in 'vcruntime140.dll', 'msvcp140.dll') {
+            if (-not (Test-Path "$llama/$name")) { throw "No $($asset.Arch) $name in $source" }
+          }
+          Write-Host "Visual C++ runtime from $source"
+
+          & "$llama/llama-server.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "The bundled llama-server did not start (exit $LASTEXITCODE)" }
+          Get-ChildItem $llama | Format-Table Name, Length
+
       # LabOps once shipped a referenced exe's dependency manifest in place of the app's, and it did
       # not start. The app's must be there under its own name, with the hook exe beside it.
       - name: Check the publish folder
@@ -138,7 +187,7 @@ jobs:
           $manifests = @(Get-ChildItem artifacts/publish -Filter *.deps.json | Where-Object Name -ne 'DailyDocket.Hook.deps.json')
           if ($manifests.Count -ne 1 -or $manifests[0].Name -cne 'DailyDocket.deps.json') { throw "Expected DailyDocket.deps.json, found: $($manifests.Name -join ', ')" }
           if ((Get-Content $manifests[0].FullName -Raw) -notmatch '"Velopack/') { throw "DailyDocket.deps.json is not the app's own" }
-          foreach ($exe in 'DailyDocket.exe', 'DailyDocket.Hook.exe') {
+          foreach ($exe in 'DailyDocket.exe', 'DailyDocket.Hook.exe', 'llama/llama-server.exe') {
             if (-not (Test-Path "artifacts/publish/$exe")) { throw "$exe is missing from the publish folder" }
           }
 

@@ -44,23 +44,38 @@ public sealed partial class ComposeViewModel : ObservableObject
         }
     }
 
-    /// <summary>Claude's draft, as light Markdown, for the view to put in the box.</summary>
+    /// <summary>A draft, as light Markdown, for the view to put in the box.</summary>
     public event Action<string>? DraftReady;
 
-    /// <summary>What Mike wants the reply to say, for Draft with Claude (optional).</summary>
+    /// <summary>What Mike wants the reply to say, for a draft (optional).</summary>
     [ObservableProperty]
     public partial string Guidance { get; set; } = "";
 
     [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(DraftWithClaudeCommand))]
+    [NotifyCanExecuteChangedFor(nameof(DraftCommand), nameof(DraftLocallyCommand))]
     public partial bool IsDrafting { get; set; }
 
+    /// <summary>Whether a local model is chosen, which shows Draft locally.</summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(DraftLocallyCommand))]
+    public partial bool HasLocalModel { get; set; }
+
+    /// <summary>Called when the local model's settings change (the tray menu), and on opening the box.</summary>
+    public void RefreshLocalModel() => HasLocalModel = _drafter is not null && !_drafter.LocalModel.IsOff;
+
     /// <summary>
-    /// Asks Claude for a draft of this reply, from the conversation in the cache. The draft only
-    /// fills the box: Mike edits it and presses Send himself, or not.
+    /// Asks for a draft of this reply, from the conversation in the cache: Claude's, or the local
+    /// model's when Claude cannot help (offline, or over its usage limit). The draft only fills the
+    /// box: Mike edits it and presses Send himself, or not.
     /// </summary>
     [RelayCommand(CanExecute = nameof(CanDraft))]
-    private async Task DraftWithClaudeAsync()
+    private Task DraftAsync() => WriteDraftAsync(localOnly: false);
+
+    /// <summary>Asks the local model for a draft, even when Claude could write it.</summary>
+    [RelayCommand(CanExecute = nameof(CanDraftLocally))]
+    private Task DraftLocallyAsync() => WriteDraftAsync(localOnly: true);
+
+    private async Task WriteDraftAsync(bool localOnly)
     {
         if (_drafter is null || _conversation is null)
         {
@@ -68,14 +83,14 @@ public sealed partial class ComposeViewModel : ObservableObject
         }
 
         IsDrafting = true;
-        Note = "Claude is drafting...";
+        Note = localOnly ? "The local model is drafting..." : "Drafting...";
         try
         {
-            var (draft, guide) = await _drafter.DraftAsync(IsEmail, _conversation(), Guidance, CancellationToken.None);
-            DraftReady?.Invoke(draft);
-            Note = guide is null
-                ? "Claude's draft is in the box. Read and edit it before sending."
-                : $"Claude's draft, following your guide \"{guide}\", is in the box. Read and edit it before sending.";
+            // Progress<T> reports on the thread that made it, the UI thread here.
+            var progress = new Progress<string>(message => { if (IsDrafting) { Note = message; } });
+            var draft = await _drafter.DraftAsync(IsEmail, _conversation(), Guidance, localOnly, progress, CancellationToken.None);
+            DraftReady?.Invoke(draft.Text);
+            Note = DraftNote(draft);
         }
         catch (InvalidOperationException e)
         {
@@ -87,7 +102,18 @@ public sealed partial class ComposeViewModel : ObservableObject
         }
     }
 
+    /// <summary>What the note under the box says once a draft is in it: who wrote it, and why the local model.</summary>
+    public static string DraftNote(Draft draft)
+    {
+        var who = draft.Route.Writer == Core.Drafting.DraftWriter.Claude ? "Claude's draft" : "The local model's draft";
+        var why = draft.Route.Why is { } reason ? $" ({reason})" : "";
+        var guide = draft.Guide is { } title ? $", following your guide \"{title}\"," : "";
+        return $"{who}{why}{guide} is in the box. Read and edit it before sending.";
+    }
+
     private bool CanDraft() => !IsDrafting && _drafter is not null && _conversation is not null;
+
+    private bool CanDraftLocally() => CanDraft() && HasLocalModel;
 
     /// <summary>Asks the view to show this document (a reopened draft), or an empty one.</summary>
     public event Action<string?>? LoadRequested;
@@ -125,7 +151,8 @@ public sealed partial class ComposeViewModel : ObservableObject
         SaveCurrent();
         _conversation = conversation;
         Guidance = "";
-        DraftWithClaudeCommand.NotifyCanExecuteChanged();
+        DraftCommand.NotifyCanExecuteChanged();
+        RefreshLocalModel();
         var draft = _outbox.ForTarget(target).FirstOrDefault(i => i.Status == OutboxStatus.Draft && i.Kind == Kind);
         _item = draft ?? new OutboxItem(
             Guid.NewGuid().ToString("N"), Kind, OutboxStatus.Draft, target, replyTo, channel, to, cc, subject, baseMessage,
@@ -145,7 +172,8 @@ public sealed partial class ComposeViewModel : ObservableObject
     {
         SaveCurrent();
         _conversation = conversation;
-        DraftWithClaudeCommand.NotifyCanExecuteChanged();
+        DraftCommand.NotifyCanExecuteChanged();
+        RefreshLocalModel();
         // A Gmail draft reopened here becomes a reply again: this box sends replies.
         _item = item with { Kind = Kind, Status = OutboxStatus.Draft, SendAfter = null, Problem = null };
         _outbox.Save(_item);

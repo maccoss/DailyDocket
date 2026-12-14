@@ -15,7 +15,7 @@ over as tested C# code.
 | --- | --- | --- |
 | **Schedule** | The week across the work, home, lab and department calendars; clashes flagged on primary events; a meeting brief under each event that has one | Accept, Maybe, Decline; **Prep now** for a brief; open the event in Calendar |
 | **To do** | Open tasks in your dragged order or by date, with tag filters and due labels (today, tomorrow, 3d late) | Add, edit, mark done, drag to reorder, recolor a tag |
-| **Email** | Threads where something arrived since your last reply, with Claude's one-line reason; unsent Gmail drafts first; the selected thread in full beside the list | **Reply** or **Reply all** in the app, **Draft with Claude**, **Save to Gmail drafts**, **To do** (capture a task), **Handled** |
+| **Email** | Threads where something arrived since your last reply, with Claude's one-line reason; unsent Gmail drafts first; the selected thread in full beside the list | **Reply** or **Reply all** in the app, **Draft** (Claude, or the local model when Claude cannot help), **Draft locally**, **Save to Gmail drafts**, **To do** (capture a task), **Handled** |
 | **Slack** | DMs and mentions waiting on you, one row per conversation; the selected conversation beside the list | **Reply** (opens the conversation in the Slack app), **To do**, **Handled** |
 
 The status line at the bottom always says whether the app is online (or "Claude paused" over the
@@ -47,9 +47,10 @@ Everything you do works offline; only fetching and sending wait for a connection
 | --- | --- |
 | Reading every tab, from the local copy | New mail, events and Slack messages |
 | Writing replies (they wait in the outbox) | Sending them |
+| **Draft** and **Draft locally**, once a local model is set up | |
 | Accept, Maybe and Decline (they wait in the outbox) | Sending the response |
 | To-dos and Handled marks (saved in git locally) | Sharing them with your other computers |
-| | **Draft with Claude**, meeting briefs, triage |
+| | Claude's drafts, meeting briefs, triage |
 
 When the connection returns, the outbox sends in order and git pushes what changed. Nothing is
 lost if the lid closes mid-send: an item interrupted while sending is held for you to check rather
@@ -63,14 +64,16 @@ Cloud app and a Slack app with the university, at the cost that sends depend on 
 available.
 
 **When Claude's usage limit is reached**, DailyDocket pauses rather than failing. One banner says
-which limit (five-hour or weekly) and when Claude will be back; syncing, meeting briefs and **Draft
-with Claude** wait; anything sent stays queued in the outbox. At the reset it all resumes by itself,
+which limit (five-hour or weekly) and when Claude will be back; syncing and meeting briefs wait,
+and **Draft** uses the local model if one is set up; anything sent stays queued in the outbox. At the reset it all resumes by itself,
 with a sync at that moment.
 
-**Planned:** a local model (llama.cpp's `llama-server` with Gemma 4 26B, running on the
-computer itself; on the Surface, on its CPU) to draft replies offline or while Claude is paused. The design is in
-[design.md](design.md#ai-help-claude-online-a-local-model-offline-or-over-the-limit); it is not
-built yet.
+**The local model** (llama.cpp's `llama-server` with Gemma 4 26B, running on the computer itself;
+on the Surface, on its CPU) drafts replies offline or while Claude is paused, and whenever you
+press **Draft locally**. It is off until you choose a model file from the tray icon's **Local
+model** menu. It cannot read new mail or send: it writes only from what the app already has. The
+design is in
+[design.md](design.md#ai-help-claude-online-a-local-model-offline-or-over-the-limit).
 
 ## Setup and updates
 

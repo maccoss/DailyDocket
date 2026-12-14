@@ -48,7 +48,7 @@ verdicts/slack/<channel>~<threadTs>.yaml
 briefs/<date>/<eventId>.md            a meeting brief, written by the nightly computer
 state/lease.yaml                      which computer runs the nightly jobs, and when they are next due
 config/docket.yaml                    the owner's addresses, calendars, Slack id, nightly settings
-config/replies/*.md                   reply guides that Draft with Claude follows for matching email
+config/replies/*.md                   reply guides that Draft follows for matching email (Claude and the local model)
 ```
 
 A task file looks like this:

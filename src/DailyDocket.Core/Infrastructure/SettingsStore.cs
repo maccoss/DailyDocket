@@ -74,8 +74,18 @@ public sealed class AppSettings
     /// <summary>Seconds a queued item waits before the Send job may take it (the undo window).</summary>
     public int UndoWindowSeconds { get; set; } = 60;
 
-    /// <summary>The Foundry Local model alias for offline drafting, chosen at setup from <c>foundry model list</c>.</summary>
-    public string LocalModelAlias { get; set; } = "phi-4-mini";
+    /// <summary>
+    /// The GGUF file the local model drafts with, offline or while Claude is over its limit; null
+    /// means the local model is off. Chosen from the tray menu. Kept per computer, since each keeps
+    /// its own copy of a file several GB in size.
+    /// </summary>
+    public string? LocalModelFile { get; set; }
+
+    /// <summary>Put the local model on the GPU; null decides by the computer (LocalModelSetup.GpuByDefault).</summary>
+    public bool? LocalModelOnGpu { get; set; }
+
+    /// <summary>Another llama-server.exe in place of the one bundled with the app (a development build has none).</summary>
+    public string? LocalServerPath { get; set; }
 
     /// <summary>Use the beta update channel (for trying a release before everyone gets it).</summary>
     public bool BetaUpdates { get; set; }

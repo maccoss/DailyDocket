@@ -2,6 +2,7 @@ using System.Drawing;
 using System.Windows;
 using DailyDocket.App.ViewModels;
 using DailyDocket.Core.Infrastructure;
+using DailyDocket.Core.LocalModel;
 using DailyDocket.Core.Notifications;
 using Forms = System.Windows.Forms;
 
@@ -24,6 +25,7 @@ public sealed class TrayIcon : IDisposable
     private readonly SettingsStore _settingsStore;
     private readonly Forms.NotifyIcon _icon;
     private readonly Forms.ToolStripMenuItem _notifications;
+    private readonly Forms.ToolStripMenuItem _localModel;
     private Notice? _shown;
 
     public TrayIcon(Window window, MainViewModel viewModel, AppSettings settings, SettingsStore settingsStore)
@@ -41,9 +43,15 @@ public sealed class TrayIcon : IDisposable
             _notifications.DropDownItems.Add(item);
         }
 
+        // Rebuilt each time it opens, so it always shows the current file and device.
+        _localModel = new Forms.ToolStripMenuItem("Local model");
+        _localModel.DropDownItems.Add("(loading)");
+        _localModel.DropDownOpening += (_, _) => FillLocalModel();
+
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add("Open DailyDocket", null, (_, _) => ShowWindow());
         menu.Items.Add(_notifications);
+        menu.Items.Add(_localModel);
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("Quit", null, (_, _) => _window.Close());
 
@@ -88,6 +96,54 @@ public sealed class TrayIcon : IDisposable
         {
             item.Checked = (NotifyAbout)item.Tag! == choice;
         }
+    }
+
+    /// <summary>
+    /// The local model's choices: which GGUF file drafts offline or while Claude is over its limit,
+    /// whether it runs on the GPU, or off. Here beside Notifications because the app has no settings
+    /// window, and these are set once per computer.
+    /// </summary>
+    private void FillLocalModel()
+    {
+        var items = _localModel.DropDownItems;
+        items.Clear();
+        var file = _settings.LocalModelFile;
+        items.Add(new Forms.ToolStripMenuItem(string.IsNullOrWhiteSpace(file) ? "Off: no model file chosen" : $"Model: {Path.GetFileName(file)}") { Enabled = false });
+        items.Add("Choose model file...", null, (_, _) => ChooseModelFile());
+
+        var onGpu = _settings.LocalModelOnGpu ?? LocalModelSetup.GpuByDefault(System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture);
+        var gpu = new Forms.ToolStripMenuItem("Run on the GPU") { Checked = onGpu, Enabled = !string.IsNullOrWhiteSpace(file) };
+        gpu.Click += (_, _) => SaveLocalModel(() => _settings.LocalModelOnGpu = !onGpu);
+        items.Add(gpu);
+
+        if (!string.IsNullOrWhiteSpace(file))
+        {
+            items.Add(new Forms.ToolStripSeparator());
+            items.Add("Turn off", null, (_, _) => SaveLocalModel(() => _settings.LocalModelFile = null));
+        }
+    }
+
+    private void ChooseModelFile()
+    {
+        var current = _settings.LocalModelFile;
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Choose the local model (a GGUF file)",
+            Filter = "GGUF models (*.gguf)|*.gguf",
+            InitialDirectory = string.IsNullOrWhiteSpace(current) ? "" : Path.GetDirectoryName(current) ?? "",
+        };
+        if (dialog.ShowDialog() == true)
+        {
+            SaveLocalModel(() => _settings.LocalModelFile = dialog.FileName);
+        }
+    }
+
+    private void SaveLocalModel(Action change)
+    {
+        change();
+        _settingsStore.Save(_settings);
+        Serilog.Log.Information("Local model set to {File} on the {Device}", Path.GetFileName(_settings.LocalModelFile ?? "(off)"), _settings.LocalModelOnGpu switch { true => "GPU", false => "CPU", null => "default device" });
+        _viewModel.LocalModelChanged();
     }
 
     /// <summary>Brings the window back from the notification area or the taskbar.</summary>
