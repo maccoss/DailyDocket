@@ -47,6 +47,7 @@ verdicts/email/<threadId>.yaml        Claude's needs-a-reply verdict, for the ne
 verdicts/slack/<channel>~<threadTs>.yaml
 briefs/<date>/<eventId>.md            a meeting brief, written by the nightly computer
 state/lease.yaml                      which computer runs the nightly jobs, and when they are next due
+labels/need-reply/<threadId>.yaml     a thread the app put the need-reply label on in Gmail (mail.needReplyLabel)
 config/docket.yaml                    the owner's addresses, calendars, Slack id, nightly settings
 config/replies/*.md                   reply guides that Draft follows for matching email (Claude and the local model)
 ```

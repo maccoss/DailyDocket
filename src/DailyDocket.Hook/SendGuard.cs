@@ -56,7 +56,8 @@ internal static class SendGuard
 
         // The claim whose input Claude copied exactly; failing that, the only claim for this tool.
         // With two claims for one tool and an input matching neither, which one Claude meant is a
-        // guess, so nothing goes. (Each Send run claims one item today.)
+        // guess, so nothing goes. (A Send run claims one item; the need-reply label run claims one
+        // call per thread, each with its own thread id, so Claude's copy matches exactly one.)
         var claim = forTool.FirstOrDefault(c => string.Equals(Canonical(c["tool_input"]), toolInput, StringComparison.Ordinal))
             ?? (forTool.Count == 1 ? forTool[0] : null);
         if (claim is null)

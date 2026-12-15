@@ -1,6 +1,7 @@
 using DailyDocket.Core.Configuration;
 using DailyDocket.Core.Infrastructure;
 using DailyDocket.Core.Jobs;
+using DailyDocket.Core.Mail;
 using DailyDocket.Core.Nightly;
 using DailyDocket.Core.Prep;
 using DailyDocket.Core.Todos;
@@ -21,13 +22,24 @@ namespace DailyDocket.App.Services;
 public sealed class SharedJobs
 {
     private readonly ILogger<SharedJobs> _log;
+    private readonly JobStore _jobs;
+    private readonly TodoBook _book;
+    private readonly Store _store;
+    private readonly Func<DocketConfig> _config;
+    private readonly AppSettings _settings;
 
-    public SharedJobs(MeetingPrep prep, NightlyJobs nightly, VerdictSync verdicts, JobStore jobs, SyncScheduler scheduler, TodoBook book, ILogger<SharedJobs> log)
+    public SharedJobs(MeetingPrep prep, NightlyJobs nightly, VerdictSync verdicts, JobStore jobs, SyncScheduler scheduler, TodoBook book, Store store, Func<DocketConfig> config, AppSettings settings, ILogger<SharedJobs> log)
     {
         Prep = prep;
         Nightly = nightly;
         Verdicts = verdicts;
         _log = log;
+        _jobs = jobs;
+        _book = book;
+        _store = store;
+        _config = config;
+        _settings = settings;
+        scheduler.AfterTriage = KeepNeedReplyLabelsAsync;
 
         // Every verdict judged here is shared; verdicts judged elsewhere are taken in before this
         // machine decides what to judge, and whenever a data sync brings new ones.
@@ -58,6 +70,60 @@ public sealed class SharedJobs
         }
 
         return count;
+    }
+
+    /// <summary>
+    /// After each sync, puts the Gmail label (MailConfig.NeedReplyLabel) on threads the Email tab
+    /// says need a reply and takes it off those that no longer do (NeedReplyLabels). Only after a
+    /// mail pull that worked, so the tab's list is current; a problem is logged and tried again at
+    /// the next sync.
+    /// </summary>
+    private async Task<IReadOnlyList<JobOutcome>> KeepNeedReplyLabelsAsync(IReadOnlyList<JobOutcome> outcomes, Func<JobPlan, Task<JobOutcome>> run)
+    {
+        var labelId = _config().Mail.NeedReplyLabel.Trim();
+        if (labelId.Length == 0 || !outcomes.Any(o => o.Job == JobPlans.Mail && o.Ok))
+        {
+            return [];
+        }
+
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            var root = _book.Repository.Root;
+            var (rows, _) = _store.MailRows(_jobs.MailSince(now), _book.Handled, _jobs.Deep(now));
+            var changes = NeedReplyLabels.Plan(rows.Select(r => (r.ThreadId, r.State)), NeedReplyLabels.Load(root), _store.KnownThreads);
+            if (changes.IsEmpty)
+            {
+                return [];
+            }
+
+            var outcome = await run(NeedReplyLabels.Run(changes, labelId, _settings.PullModel));
+            var applied = NeedReplyLabels.Applied(NeedReplyLabels.ReadCaptures(outcome.CaptureFolder), labelId);
+            foreach (var threadId in applied.Add)
+            {
+                NeedReplyLabels.Mark(root, threadId, now, AppInfo.MachineName);
+            }
+
+            foreach (var threadId in applied.Remove)
+            {
+                NeedReplyLabels.Unmark(root, threadId);
+            }
+
+            if (!applied.IsEmpty)
+            {
+                _book.NoteChange($"Need-reply label: {applied.Add.Count} added, {applied.Remove.Count} removed");
+            }
+
+            _log.LogInformation(
+                "Need-reply label: {Added} of {ToAdd} added, {Removed} of {ToRemove} removed",
+                applied.Add.Count, changes.Add.Count, applied.Remove.Count, changes.Remove.Count);
+            return [outcome];
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            _log.LogWarning(e, "Keeping the need-reply label failed; the next sync will try again");
+            return [];
+        }
     }
 
     private void Guard(string what, Action action)

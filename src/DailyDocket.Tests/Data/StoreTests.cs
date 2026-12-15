@@ -66,6 +66,15 @@ public sealed class StoreTests : IDisposable
     }
 
     [Fact]
+    public void Known_threads_are_the_ones_the_cache_holds()
+    {
+        _store.KnownThreads([]).ShouldBeEmpty();
+        Ingest(Search, new { query = "in:inbox newer_than:30d" }, Fixture.Read("gmail-search-summary.json"));
+
+        _store.KnownThreads(["thread-a", "thread-a", "nowhere"]).ShouldBe(["thread-a"]);
+    }
+
+    [Fact]
     public void A_thread_that_cannot_be_read_waits_behind_the_others()
     {
         Ingest(Search, new { query = "in:inbox newer_than:30d", view = "THREAD_VIEW_SUMMARY" }, Fixture.Read("gmail-search-summary.json"));

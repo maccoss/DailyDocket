@@ -75,6 +75,12 @@ public sealed class SyncScheduler : IDisposable
     public Action? BeforeTriage { get; set; }
 
     /// <summary>
+    /// Called once triage has judged what the pulls brought, with this sync's outcomes so far and a
+    /// way to run more jobs: the app keeps the Gmail label on owed threads (NeedReplyLabels).
+    /// </summary>
+    public Func<IReadOnlyList<JobOutcome>, Func<JobPlan, Task<JobOutcome>>, Task<IReadOnlyList<JobOutcome>>>? AfterTriage { get; set; }
+
+    /// <summary>
     /// Runs other work over the cache (the nightly deep sweep) when no sync is running, and keeps a
     /// sync from starting until it is done: two triage runs at once would judge the same items twice.
     /// </summary>
@@ -146,6 +152,11 @@ public sealed class SyncScheduler : IDisposable
 
         BeforeTriage?.Invoke();
         outcomes.AddRange(await JobPlans.TriageAllAsync(_store, Run, settings.JudgmentModel, JobPlans.TriageRunsPerSync).ConfigureAwait(false));
+
+        if (AfterTriage is { } after)
+        {
+            outcomes.AddRange(await after(outcomes, Run).ConfigureAwait(false));
+        }
 
         _store.PurgeCaptures(now);
         return new SyncResult(false, outcomes, DateTimeOffset.UtcNow);

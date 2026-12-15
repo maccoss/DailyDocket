@@ -23,6 +23,7 @@ calendars:
 mail:
   windowDays: 30
   deepDays: 90                         # the nightly deep sweep reads the inbox back this far
+  needReplyLabel: Label_12             # a Gmail label id (list_labels) kept on threads you owe a reply; omit for none
   groups:                              # group addresses you answer for: their mail is read even in Gmail's Forums
     - services@lab.example.org
   systemSenders:                      # added to the generic machine senders

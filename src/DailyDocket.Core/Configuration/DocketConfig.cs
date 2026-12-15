@@ -120,6 +120,13 @@ public sealed class MailConfig
     /// </remarks>
     public List<string> Groups { get; set; } = [];
 
+    /// <summary>
+    /// The id of a Gmail label (such as <c>Label_40</c>, from the Gmail connector's list_labels) to
+    /// keep on threads the Email tab says need a reply, so they stand out in Gmail too; empty for
+    /// none. Only added, never moving a thread out of the inbox (NeedReplyLabels).
+    /// </summary>
+    public string NeedReplyLabel { get; set; } = "";
+
     /// <summary>True when <paramref name="recipient"/> is one of <see cref="Groups"/> (a bare address or "Name &lt;address&gt;").</summary>
     public bool IsGroup(string? recipient) =>
         !string.IsNullOrEmpty(recipient)
