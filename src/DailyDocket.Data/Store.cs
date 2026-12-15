@@ -252,6 +252,19 @@ public sealed class Store
         ];
     }
 
+    /// <summary>Which of <paramref name="threadIds"/> the cache holds (whatever their state).</summary>
+    public IReadOnlySet<string> KnownThreads(IEnumerable<string> threadIds)
+    {
+        var ids = threadIds.Distinct().ToList();
+        if (ids.Count == 0)
+        {
+            return new HashSet<string>(StringComparer.Ordinal);
+        }
+
+        using var c = _db.Connect();
+        return c.Query<string>("SELECT thread_id FROM email_thread WHERE thread_id IN @ids", new { ids }).ToHashSet(StringComparer.Ordinal);
+    }
+
     /// <summary>A thread's messages, oldest first, for reading in the app.</summary>
     public IReadOnlyList<MailMessage> ThreadMessages(string threadId)
     {

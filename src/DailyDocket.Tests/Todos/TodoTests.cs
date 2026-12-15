@@ -475,6 +475,7 @@ public sealed class TodoTests : IDisposable
     [InlineData("verdicts/email/m1.yaml", true)]
     [InlineData("briefs/2026-11-23/e1.md", true)]
     [InlineData("state/lease.yaml", true)]
+    [InlineData("labels/need-reply/19abc.yaml", true)]
     [InlineData("todos/t1.md", false)]
     [InlineData("handled/email.yaml", false)]
     public void Only_the_folders_the_app_writes_itself_are_resolved_automatically(string path, bool shared) =>

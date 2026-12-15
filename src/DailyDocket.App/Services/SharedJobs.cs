@@ -1,6 +1,7 @@
 using DailyDocket.Core.Configuration;
 using DailyDocket.Core.Infrastructure;
 using DailyDocket.Core.Jobs;
+using DailyDocket.Core.Mail;
 using DailyDocket.Core.Nightly;
 using DailyDocket.Core.Prep;
 using DailyDocket.Core.Todos;
@@ -22,12 +23,13 @@ public sealed class SharedJobs
 {
     private readonly ILogger<SharedJobs> _log;
 
-    public SharedJobs(MeetingPrep prep, NightlyJobs nightly, VerdictSync verdicts, JobStore jobs, SyncScheduler scheduler, TodoBook book, ILogger<SharedJobs> log)
+    public SharedJobs(MeetingPrep prep, NightlyJobs nightly, VerdictSync verdicts, NeedReplyLabeler labeler, JobStore jobs, SyncScheduler scheduler, TodoBook book, ILogger<SharedJobs> log)
     {
         Prep = prep;
         Nightly = nightly;
         Verdicts = verdicts;
         _log = log;
+        scheduler.AfterTriage = labeler.KeepAsync;
 
         // Every verdict judged here is shared; verdicts judged elsewhere are taken in before this
         // machine decides what to judge, and whenever a data sync brings new ones.
@@ -113,6 +115,15 @@ public sealed class SharedJobs
             () => provider.GetRequiredService<DataRepository>().Root,
             summary => provider.GetRequiredService<TodoBook>().NoteChange(summary),
             AppInfo.MachineName));
+        services.AddSingleton(provider => new NeedReplyLabeler(
+            () => provider.GetRequiredService<DataRepository>().Root,
+            () => provider.GetRequiredService<Func<DocketConfig>>()().Mail.NeedReplyLabel,
+            () => MailRows(provider).Select(r => (r.ThreadId, r.State)),
+            ids => provider.GetRequiredService<Store>().KnownThreads(ids),
+            () => provider.GetRequiredService<AppSettings>().PullModel,
+            summary => provider.GetRequiredService<TodoBook>().NoteChange(summary),
+            () => DateTimeOffset.UtcNow,
+            provider.GetRequiredService<ILogger<NeedReplyLabeler>>()));
         services.AddSingleton<ILeaseStore>(provider => new RepoLeaseStore(provider.GetRequiredService<TodoBook>()));
         services.AddSingleton(provider => new NightlyJobs(
             provider.GetRequiredService<ILeaseStore>(),
@@ -164,14 +175,16 @@ public sealed class SharedJobs
         return outcomes;
     }
 
-    private static IReadOnlyList<string> OpenItems(IServiceProvider provider)
+    private static IReadOnlyList<string> OpenItems(IServiceProvider provider) =>
+        PrepContext.OpenItems(provider.GetRequiredService<TodoBook>().Items, MailRows(provider).Where(r => r.State == "Owed").Select(r => (r.WaitingOn, r.Subject, r.Why)));
+
+    /// <summary>The Email tab's rows, as the window shows them now.</summary>
+    private static IEnumerable<MailRow> MailRows(IServiceProvider provider)
     {
-        var store = provider.GetRequiredService<Store>();
         var jobs = provider.GetRequiredService<JobStore>();
         var book = provider.GetRequiredService<TodoBook>();
         var now = DateTimeOffset.UtcNow;
-        var (rows, _) = store.MailRows(jobs.MailSince(now), book.Handled, jobs.Deep(now));
-        return PrepContext.OpenItems(book.Items, rows.Where(r => r.State == "Owed").Select(r => (r.WaitingOn, r.Subject, r.Why)));
+        return provider.GetRequiredService<Store>().MailRows(jobs.MailSince(now), book.Handled, jobs.Deep(now)).Rows;
     }
 
     /// <summary>The lease in the data repository, synced through the to-do list's git path.</summary>
