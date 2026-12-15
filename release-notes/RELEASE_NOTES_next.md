@@ -17,7 +17,9 @@ impact first, empty headings deleted at release.
   `mail.needReplyLabel` in `docket.yaml` to the label's id; after each sync the app added it to
   every thread the Email tab showed as needing a reply, and took it off at the next sync once you
   replied, pressed Handled, or the thread no longer needed a reply. Threads stayed in the inbox,
-  and a label you added by hand was left alone.
+  and a label you added by hand was left alone. Only one of your own labels was accepted (not
+  INBOX or another Gmail system label), changing or clearing the setting took the old label off,
+  and a change Gmail kept refusing was tried less and less often, up to once a day.
 
 ## Bug Fixes
 

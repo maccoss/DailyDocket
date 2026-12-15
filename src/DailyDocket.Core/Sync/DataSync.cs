@@ -265,11 +265,13 @@ public sealed class DataSync
     }
 
     /// <summary>
-    /// Folders the app writes on its own (shared verdicts, meeting briefs, the nightly lease). Two
-    /// machines often write the same file within one sync (both triage the same new email), and the
-    /// files always differ (each names its machine and time), so these conflict routinely.
+    /// Folders the app writes on its own (shared verdicts, meeting briefs, the nightly lease, the
+    /// need-reply label's records). Two machines often write the same file within one sync (both
+    /// triage the same new email), and the files mostly differ (each names its machine and time), so
+    /// these conflict routinely. A label record names only its label, so two machines labeling the
+    /// same thread agree; it is here for the rarer case of one removing it while another relabels.
     /// </summary>
-    internal static readonly string[] SharedFolders = ["verdicts/", "briefs/", "state/"];
+    internal static readonly string[] SharedFolders = ["verdicts/", "briefs/", "state/", "labels/"];
 
     /// <summary>
     /// While a rebase is stopped on conflicts, settles every conflicting file and carries on, as

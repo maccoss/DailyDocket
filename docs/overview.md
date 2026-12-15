@@ -38,7 +38,7 @@ is held or fails (or, by choice from the tray menu, for every new item, or never
   the thread is marked read in Gmail. It comes back if someone writes again.
 - **In Gmail**, if `docket.yaml` names a label (`mail.needReplyLabel`), every thread you owe a
   reply carries it, and it comes off at the next sync once you reply or press Handled. The thread
-  stays in the inbox.
+  stays in the inbox. Clearing the setting takes the label off again.
 - **Overnight**, one computer searches 90 days of older mail for anything still owed and writes a
   short brief for each meeting in the next two working days. Every computer shows the briefs.
 

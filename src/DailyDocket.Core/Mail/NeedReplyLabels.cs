@@ -7,12 +7,17 @@ using DailyDocket.Core.Jobs;
 
 namespace DailyDocket.Core.Mail;
 
-/// <summary>Threads to label and to unlabel in one run.</summary>
-public sealed record LabelChanges(IReadOnlyList<string> Add, IReadOnlyList<string> Remove)
+/// <summary>One label call: put <paramref name="LabelId"/> on, or take it off, one thread.</summary>
+public sealed record LabelChange(string ThreadId, string LabelId);
+
+/// <summary>Label calls to make in one run.</summary>
+public sealed record LabelChanges(IReadOnlyList<LabelChange> Add, IReadOnlyList<LabelChange> Remove)
 {
     public static readonly LabelChanges None = new([], []);
 
     public bool IsEmpty => Add.Count == 0 && Remove.Count == 0;
+
+    public int Count => Add.Count + Remove.Count;
 }
 
 /// <summary>
@@ -20,15 +25,15 @@ public sealed record LabelChanges(IReadOnlyList<string> Add, IReadOnlyList<strin
 /// on the threads the Email tab says he owes a reply, so they stand out in Gmail too. The label is
 /// only added: the thread stays in the inbox and keeps its other labels. Once he replies, marks it
 /// Handled, or Claude judges it needs no reply, the next sync takes the label off (December 2026,
-/// Mike).
+/// Mike). <see cref="NeedReplyLabeler"/> runs it after each sync; this class holds the rules.
 /// </summary>
 /// <remarks>
 /// <para>
 /// Which threads carry the label is kept in the data repository (<c>labels/need-reply/</c>, one
-/// empty-ish file per thread id), not read back from Gmail: a pull reads a thread again only when
-/// something new arrives, so the cache would not see a label just added. Sharing it through git
-/// also keeps four computers from each labeling the same threads. Only threads in this set are
-/// ever unlabeled, so a label Mike puts on by hand in Gmail stays.
+/// small file per thread id naming the label), not read back from Gmail: a pull reads a thread
+/// again only when something new arrives, so the cache would not see a label just added. Sharing
+/// it through git also keeps four computers from each labeling the same threads. Only threads in
+/// this set are ever unlabeled, so a label Mike puts on by hand in Gmail stays.
 /// </para>
 /// <para>
 /// The changes are made by a writer run that sees thread ids and nothing else, with every call
@@ -51,33 +56,71 @@ public static partial class NeedReplyLabels
 
     public static string FolderIn(string repositoryRoot) => Path.Combine(repositoryRoot, "labels", "need-reply");
 
-    /// <summary>The thread ids this app has labeled, on any computer.</summary>
-    public static IReadOnlySet<string> Load(string repositoryRoot)
+    /// <summary>
+    /// The threads this app has labeled, on any computer, each with the label id it put on. A
+    /// record that names no label (written before records named one) maps to "".
+    /// </summary>
+    public static IReadOnlyDictionary<string, string> Load(string repositoryRoot)
     {
+        var labeled = new Dictionary<string, string>(StringComparer.Ordinal);
         var folder = FolderIn(repositoryRoot);
-        return Directory.Exists(folder)
-            ? Directory.EnumerateFiles(folder, "*.yaml").Select(Path.GetFileNameWithoutExtension).OfType<string>().ToHashSet(StringComparer.Ordinal)
-            : new HashSet<string>(StringComparer.Ordinal);
+        if (!Directory.Exists(folder))
+        {
+            return labeled;
+        }
+
+        foreach (var file in Directory.EnumerateFiles(folder, "*.yaml"))
+        {
+            if (Path.GetFileNameWithoutExtension(file) is { } threadId && IsThreadId(threadId))
+            {
+                labeled[threadId] = LabelIn(File.ReadAllText(file));
+            }
+        }
+
+        return labeled;
     }
 
-    /// <summary>Records that <paramref name="threadId"/> carries the label. The file says when and where, for anyone reading the repository.</summary>
-    public static void Mark(string repositoryRoot, string threadId, DateTimeOffset at, string machine)
+    private static string LabelIn(string record)
     {
-        if (!IsThreadId(threadId))
+        foreach (var line in record.Split('\n'))
+        {
+            var text = line.Trim();
+            if (text.StartsWith("label:", StringComparison.Ordinal))
+            {
+                var value = text["label:".Length..].Trim().Trim('"', '\'');
+                return IsUserLabel(value) ? value : "";
+            }
+        }
+
+        return "";
+    }
+
+    /// <summary>
+    /// Records that <paramref name="threadId"/> carries <paramref name="labelId"/>. The file names
+    /// only the label, never the machine or the time: two computers that label the same thread
+    /// before either syncs write the same file, so git sees no conflict.
+    /// </summary>
+    public static void Mark(string repositoryRoot, string threadId, string labelId)
+    {
+        if (!IsThreadId(threadId) || !IsUserLabel(labelId))
         {
             return;
         }
 
         var folder = FolderIn(repositoryRoot);
         Directory.CreateDirectory(folder);
-        var text = $"labeled: {at.ToUniversalTime():yyyy-MM-dd'T'HH:mm:ss'Z'}\nby: {JsonSerializer.Serialize(machine, Literal)}\n";
-        File.WriteAllText(Path.Combine(folder, threadId + ".yaml"), text, new UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(folder, threadId + ".yaml"), $"label: {labelId}\n", new UTF8Encoding(false));
     }
 
     public static void Unmark(string repositoryRoot, string threadId)
     {
+        if (!IsThreadId(threadId))
+        {
+            return;
+        }
+
         var path = Path.Combine(FolderIn(repositoryRoot), threadId + ".yaml");
-        if (IsThreadId(threadId) && File.Exists(path))
+        if (File.Exists(path))
         {
             File.Delete(path);
         }
@@ -86,8 +129,21 @@ public static partial class NeedReplyLabels
     /// <summary>A Gmail thread id is hexadecimal; anything else never becomes a file name.</summary>
     public static bool IsThreadId(string id) => ThreadIdPattern().IsMatch(id);
 
+    /// <summary>
+    /// A label Mike made (<c>Label_</c> and a number). Gmail's system labels (INBOX, TRASH, SPAM,
+    /// UNREAD and the rest) are refused: labeling with one moves or marks the thread, and taking
+    /// INBOX off archives it, which Mike asked this never to do.
+    /// </summary>
+    public static bool IsUserLabel(string id) => UserLabelPattern().IsMatch(id);
+
     [GeneratedRegex("^[A-Za-z0-9_-]{1,64}$")]
     private static partial Regex ThreadIdPattern();
+
+    [GeneratedRegex("^Label_[0-9]{1,20}$")]
+    private static partial Regex UserLabelPattern();
+
+    /// <summary>The key a change is remembered by between runs (its claim id too).</summary>
+    public static string Key(bool add, LabelChange change) => $"{(add ? "label" : "unlabel")}:{change.ThreadId}:{change.LabelId}";
 
     /// <summary>
     /// What to change: label every owed thread not yet labeled, and unlabel every labeled thread
@@ -97,18 +153,54 @@ public static partial class NeedReplyLabels
     /// rebuilt cannot strip every label. Removals go first: they are few and they are what Mike
     /// expects to see after replying.
     /// </summary>
+    /// <remarks>
+    /// A record for another label than <paramref name="labelId"/> (the setting was changed, or
+    /// cleared to turn this off) has that label taken off, whatever the thread's state. An owed
+    /// thread gets the new label at the next sync, once the old one is off and its record gone, so
+    /// a removal that fails never leaves a thread with a label no record names. A record that names
+    /// no label is taken to be for <paramref name="labelId"/>.
+    /// </remarks>
     /// <param name="rows">The Email tab's rows: thread id and state (Owed, Reading, Draft).</param>
-    public static LabelChanges Plan(IEnumerable<(string ThreadId, string State)> rows, IReadOnlySet<string> labeled, Func<IEnumerable<string>, IReadOnlySet<string>> known, int max = MaxCallsPerRun)
+    /// <param name="labelId">The label to keep, or "" to keep none.</param>
+    /// <param name="held">True for a change (by <see cref="Key"/>) that is waiting after failing.</param>
+    public static LabelChanges Plan(
+        IEnumerable<(string ThreadId, string State)> rows,
+        IReadOnlyDictionary<string, string> labeled,
+        Func<IEnumerable<string>, IReadOnlySet<string>> known,
+        string labelId,
+        Func<string, bool>? held = null,
+        int max = MaxCallsPerRun)
     {
+        held ??= _ => false;
         var listed = rows.Where(r => IsThreadId(r.ThreadId)).ToList();
-        var owed = listed.Where(r => r.State == "Owed").Select(r => r.ThreadId).Distinct().ToList();
         var stays = listed.Select(r => r.ThreadId).ToHashSet(StringComparer.Ordinal);
 
-        var gone = labeled.Where(id => !stays.Contains(id)).Order(StringComparer.Ordinal).ToList();
-        var knownGone = known(gone);
-        var remove = gone.Where(knownGone.Contains).Take(max).ToList();
-        var add = owed.Where(id => !labeled.Contains(id)).Take(max - remove.Count).ToList();
-        return new LabelChanges(add, remove);
+        var stale = labeled
+            .Where(p => p.Value.Length > 0 && p.Value != labelId)
+            .OrderBy(p => p.Key, StringComparer.Ordinal)
+            .Select(p => new LabelChange(p.Key, p.Value));
+
+        var remove = stale.ToList();
+        var add = new List<LabelChange>();
+        if (labelId.Length > 0)
+        {
+            var gone = labeled
+                .Where(p => (p.Value.Length == 0 || p.Value == labelId) && !stays.Contains(p.Key))
+                .Select(p => p.Key)
+                .Order(StringComparer.Ordinal)
+                .ToList();
+            var knownGone = known(gone);
+            remove.AddRange(gone.Where(knownGone.Contains).Select(t => new LabelChange(t, labelId)));
+
+            add.AddRange(listed.Where(r => r.State == "Owed" && !labeled.ContainsKey(r.ThreadId))
+                .Select(r => r.ThreadId)
+                .Distinct()
+                .Select(t => new LabelChange(t, labelId)));
+        }
+
+        var removing = remove.Where(c => !held(Key(false, c))).Take(max).ToList();
+        var adding = add.Where(c => !held(Key(true, c))).Take(max - removing.Count).ToList();
+        return new LabelChanges(adding, removing);
     }
 
     /// <summary>
@@ -116,9 +208,9 @@ public static partial class NeedReplyLabels
     /// available, and only through the send guard, which lets each claimed call through once with
     /// its claimed input.
     /// </summary>
-    public static JobPlan Run(LabelChanges changes, string labelId, string model)
+    public static JobPlan Run(LabelChanges changes, string model)
     {
-        var calls = Calls(changes, labelId);
+        var calls = Calls(changes);
         var lines = string.Join('\n', calls.Select(c => $"{c.Tool} {c.Input.ToJsonString(Literal)}"));
         var prompt =
             $"""
@@ -150,43 +242,47 @@ public static partial class NeedReplyLabels
         };
     }
 
-    private static List<(string Id, string Tool, JsonObject Input)> Calls(LabelChanges changes, string labelId)
+    private static List<(string Id, string Tool, JsonObject Input)> Calls(LabelChanges changes)
     {
-        JsonObject Input(string threadId) => new() { ["threadId"] = threadId, ["labelIds"] = new JsonArray(labelId) };
+        static JsonObject Input(LabelChange c) => new() { ["threadId"] = c.ThreadId, ["labelIds"] = new JsonArray(c.LabelId) };
         return
         [
-            .. changes.Remove.Select(t => ($"unlabel:{t}", UnlabelThread, Input(t))),
-            .. changes.Add.Select(t => ($"label:{t}", LabelThread, Input(t))),
+            .. changes.Remove.Select(c => (Key(false, c), UnlabelThread, Input(c))),
+            .. changes.Add.Select(c => (Key(true, c), LabelThread, Input(c))),
         ];
     }
 
     /// <summary>
-    /// The changes that were made, from the run's captures: a capture of a label call for
-    /// <paramref name="labelId"/> whose result is not an error. A call the guard refused, or one
-    /// that never ran, has no capture, and is tried again at the next sync.
+    /// The planned changes that were made, from the run's captures: a capture of the same call
+    /// (thread and label) whose result is not an error. A call the guard refused, or one that never
+    /// ran, has no capture, and is tried again at a later sync.
     /// </summary>
-    public static LabelChanges Applied(IEnumerable<CapturedCall> captures, string labelId)
+    public static LabelChanges Applied(IEnumerable<CapturedCall> captures, LabelChanges planned)
     {
-        var add = new List<string>();
-        var remove = new List<string>();
+        var made = new HashSet<string>(StringComparer.Ordinal);
         foreach (var call in captures)
         {
-            var list = call.Tool switch { "label_thread" => add, "unlabel_thread" => remove, _ => null };
-            if (list is null || call.Server != "Gmail" || call.InputString("threadId") is not { } threadId || !HasLabel(call.Input, labelId) || IsError(call.ResponseText))
+            bool? add = call.Tool switch { "label_thread" => true, "unlabel_thread" => false, _ => null };
+            if (add is null || call.Server != "Gmail" || call.InputString("threadId") is not { } threadId || IsError(call.ResponseText))
             {
                 continue;
             }
 
-            if (!list.Contains(threadId))
+            foreach (var labelId in LabelsIn(call.Input))
             {
-                list.Add(threadId);
+                made.Add(Key(add.Value, new LabelChange(threadId, labelId)));
             }
         }
 
-        return new LabelChanges(add, remove);
+        return new LabelChanges(
+            [.. planned.Add.Where(c => made.Contains(Key(true, c)))],
+            [.. planned.Remove.Where(c => made.Contains(Key(false, c)))]);
     }
 
-    /// <summary>Reads a run's capture files (the capture hook writes one JSON file per call).</summary>
+    /// <summary>
+    /// Reads a run's capture files (the capture hook writes one JSON file per call). A file that
+    /// cannot be read as a capture is skipped: its call then counts as not made.
+    /// </summary>
     public static IEnumerable<CapturedCall> ReadCaptures(string? folder)
     {
         if (folder is null || !Directory.Exists(folder))
@@ -201,8 +297,9 @@ public static partial class NeedReplyLabels
             {
                 call = CapturedCall.Parse(File.ReadAllText(file), File.GetLastWriteTimeUtc(file));
             }
-            catch (JsonException)
+            catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or IOException)
             {
+                // KeyNotFoundException: no tool_name; InvalidOperationException: a field of the wrong kind.
                 call = null;
             }
 
@@ -213,11 +310,10 @@ public static partial class NeedReplyLabels
         }
     }
 
-    private static bool HasLabel(JsonElement input, string labelId) =>
-        input.ValueKind == JsonValueKind.Object
-        && input.TryGetProperty("labelIds", out var ids)
-        && ids.ValueKind == JsonValueKind.Array
-        && ids.EnumerateArray().Any(i => i.ValueKind == JsonValueKind.String && i.GetString() == labelId);
+    private static IEnumerable<string> LabelsIn(JsonElement input) =>
+        input.ValueKind == JsonValueKind.Object && input.TryGetProperty("labelIds", out var ids) && ids.ValueKind == JsonValueKind.Array
+            ? ids.EnumerateArray().Where(i => i.ValueKind == JsonValueKind.String).Select(i => i.GetString()!).ToList()
+            : [];
 
     /// <summary>An error result: text that says so, or a JSON object with an error field.</summary>
     private static bool IsError(string response)
