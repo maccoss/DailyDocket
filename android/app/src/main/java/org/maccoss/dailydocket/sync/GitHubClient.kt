@@ -79,9 +79,14 @@ class GitHubClient(
 
         val body = buildJsonObject { put("sha", commit); put("force", false) }.toString().toRequestBody(jsonType)
         return call(request("/repos/$repository/git/refs/heads/$branch").patch(body).build(), allow = setOf(422)) {
-            // 422 here is "not a fast forward": the branch moved since head(). The commit made above
-            // is left unreferenced, and GitHub collects it.
-            if (it.code == 422) null else commit
+            when {
+                it.code != 422 -> commit
+                // The branch moved since head(): pull and try again. The commit made above is left
+                // unreferenced, and GitHub collects it.
+                (it.body?.string() ?: "").contains("fast forward", ignoreCase = true) -> null
+                // Any other refusal (a protected branch, say) would fail the same way every retry.
+                else -> throw SyncProblem("GitHub would not move the $branch branch of $repository to the phone's commit. Check the branch's protection rules.")
+            }
         }
     }
 
@@ -111,14 +116,23 @@ class GitHubClient(
 
     private fun problem(r: Response): SyncProblem = when {
         r.code == 401 -> SyncProblem("GitHub did not accept the access token; it may have expired. Make a new one and enter it in Settings.")
-        r.code == 403 && r.header("x-ratelimit-remaining") == "0" ->
-            SyncProblem("GitHub's hourly limit for this token is used up. The phone will try again later.", retryable = true)
+        r.code == 429 || (r.code == 403 && isRateLimit(r)) ->
+            SyncProblem("GitHub asked the phone to slow down for a while. It will try again later.", retryable = true)
         r.code == 403 -> SyncProblem("The access token cannot write to $repository. Give it Contents: Read and write on that repository.")
         r.code == 404 -> SyncProblem("GitHub found no repository $repository with a $branch branch that this token can open. Check the name in Settings, and that the token includes the repository.")
         r.code == 409 -> SyncProblem("$repository is empty. Set it up from the desktop app first.")
         r.code >= 500 -> SyncProblem("GitHub had a problem (${r.code}). The phone will try again.", retryable = true)
         else -> SyncProblem("GitHub refused the request (${r.code}).")
     }
+
+    /**
+     * GitHub answers 403 both for a token that lacks access and for its rate limits; only the
+     * second passes by itself, so it must not send the user off to replace a working token.
+     */
+    private fun isRateLimit(r: Response): Boolean =
+        r.header("x-ratelimit-remaining") == "0" ||
+            r.header("retry-after") != null ||
+            (r.peekBody(4096).string()).contains("rate limit", ignoreCase = true)
 
     private fun JsonObject.obj(key: String): JsonObject = this[key]!!.jsonObject
 

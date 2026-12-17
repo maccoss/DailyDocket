@@ -71,8 +71,11 @@ class SyncEngineTest {
         dir.deleteRecursively()
     }
 
-    private fun task(id: String, title: String, rank: Int, updated: String = "2026-12-15T10:00:00-08:00", on: String = "desktop") =
-        "---\ntitle: \"$title\"\ntags: []\nrank: $rank\ndone: false\ncreated: $updated\nupdated: $updated\nupdatedOn: $on\n---\n"
+    private fun task(id: String, title: String, rank: Int, updated: String = "2026-12-15T10:00:00-08:00", on: String = "desktop", done: Boolean = false) =
+        "---\ntitle: \"$title\"\ntags: []\nrank: $rank\ndone: $done\ncreated: $updated\nupdated: $updated\nupdatedOn: $on\n---\n"
+
+    private fun brief(eventId: String, start: String, written: String) =
+        "---\neventId: \"$eventId\"\ntitle: \"Review\"\nstart: $start\nwritten: $written\n---\n\n## Agenda\n- Item\n"
 
     private fun sync(remote: RemoteRepo) = runBlocking { SyncEngine(store, remote) { clock }.sync() }
 
@@ -201,6 +204,95 @@ class SyncEngineTest {
     }
 
     @Test
+    fun an_edit_saved_from_the_editor_keeps_a_change_pulled_while_it_was_open() {
+        val remote = FakeRemote(mapOf("todos/t1.md" to task("t1", "First", 1)))
+        sync(remote)
+        // The editor opens on t1; meanwhile a sync brings the desktop's done mark.
+        remote.push("todos/t1.md", task("t1", "First", 1, "2026-12-16T08:00:00-08:00", done = true))
+        sync(remote)
+
+        assertTrue(book.update("t1") { it.copy(title = "First, renamed") })
+        sync(remote)
+
+        val t = TodoFile.parse("t1", remote.files["todos/t1.md"]!!)!!
+        assertEquals("First, renamed", t.title)
+        assertTrue(t.done)
+    }
+
+    @Test
+    fun an_edit_to_a_task_removed_elsewhere_while_it_was_open_does_not_bring_it_back() {
+        val remote = FakeRemote(mapOf("todos/t1.md" to task("t1", "First", 1)))
+        sync(remote)
+        remote.push("todos/t1.md", null)
+        sync(remote)
+
+        assertFalse(book.update("t1") { it.copy(title = "First, renamed") })
+        sync(remote)
+        assertNull(remote.files["todos/t1.md"])
+        assertTrue(store.state().pending.isEmpty())
+        assertEquals(1, store.state().notices.size)
+    }
+
+    @Test
+    fun tasks_added_before_the_first_sync_survive_it() {
+        val remote = FakeRemote()
+        val t = book.add("Added right after connecting", "", null, emptyList())
+        store.bind("someone/data", "main")
+        sync(remote)
+        assertEquals("Added right after connecting", TodoFile.parse(t.id, remote.files[t.path]!!)!!.title)
+    }
+
+    @Test
+    fun another_repository_or_branch_starts_the_mirror_over() {
+        val remote = FakeRemote(mapOf("todos/t1.md" to task("t1", "First", 1)))
+        store.bind("someone/data", "main")
+        sync(remote)
+        book.add("Pending", "", null, emptyList())
+
+        store.bind("someone/data", "main")
+        assertEquals(1, store.state().pending.size)
+
+        store.bind("someone/data", "test")
+        assertTrue(store.state().pending.isEmpty())
+        assertTrue(store.paths().isEmpty())
+        assertEquals("test", store.state().branch)
+
+        sync(remote)
+        book.add("Pending", "", null, emptyList())
+        store.bind("someone/other", "test")
+        assertTrue(store.state().pending.isEmpty())
+    }
+
+    @Test
+    fun a_state_from_before_branches_were_recorded_keeps_its_edits() {
+        store.update { it.copy(repository = "someone/data") }
+        book.add("Pending", "", null, emptyList())
+        store.bind("someone/data", "main")
+        assertEquals(1, store.state().pending.size)
+        assertEquals("main", store.state().branch)
+    }
+
+    @Test
+    fun an_unreadable_state_is_set_aside_and_reported_not_overwritten() {
+        File(dir, "state.json").writeText("{\"pending\": [ cut sho")
+        val st = store.state()
+        assertTrue(st.problem!!.contains("state.bad.json"))
+        assertEquals("{\"pending\": [ cut sho", File(dir, "state.bad.json").readText())
+        // Read again: the problem stays until a sync goes well, and the kept file is not replaced.
+        assertTrue(store.state().problem != null)
+    }
+
+    @Test
+    fun a_meeting_moved_to_another_day_shows_its_newest_brief_once() {
+        store.write("briefs/2026-12-16/e1.md", brief("e1", "2026-12-16T10:00:00-08:00", "2026-12-15T02:00:00-08:00"))
+        store.write("briefs/2026-12-17/e1.md", brief("e1", "2026-12-17T10:00:00-08:00", "2026-12-16T02:00:00-08:00"))
+        store.write("briefs/2026-12-17/e2.md", brief("e2", "2026-12-17T11:00:00-08:00", "2026-12-16T02:00:00-08:00"))
+        val briefs = book.briefs(clock.toLocalDate())
+        assertEquals(listOf("e1", "e2"), briefs.map { it.eventId })
+        assertEquals(OffsetDateTime.parse("2026-12-17T10:00:00-08:00"), briefs[0].start)
+    }
+
+    @Test
     fun git_blob_ids_match_git() {
         // git hash-object of "hello\n".
         assertEquals("ce013625030ba8dba906f756967f9e9ca394464a", GitBlob.sha("hello\n"))
@@ -251,6 +343,29 @@ class GitHubClientTest {
         server.enqueue(MockResponse().setResponseCode(422).setBody("""{"message":"Update is not a fast forward"}"""))
         val client = GitHubClient("someone/data", "main", "token", server.url("").toString().trimEnd('/'))
         assertNull(client.commit(Head("commit1", "tree1"), listOf(FileChange("todos/t1.md", "x")), "m"))
+    }
+
+    @Test
+    fun a_refusal_other_than_a_moved_branch_is_reported_not_retried() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"sha":"tree2"}"""))
+        server.enqueue(MockResponse().setBody("""{"sha":"commit2"}"""))
+        server.enqueue(MockResponse().setResponseCode(422).setBody("""{"message":"Required status check is expected"}"""))
+        val client = GitHubClient("someone/data", "main", "token", server.url("").toString().trimEnd('/'))
+        val e = runCatching { client.commit(Head("commit1", "tree1"), listOf(FileChange("todos/t1.md", "x")), "m") }.exceptionOrNull()
+        assertTrue(e is SyncProblem && !e.retryable)
+    }
+
+    @Test
+    fun a_rate_limit_is_retried_and_a_missing_permission_is_not() = runBlocking {
+        val client = GitHubClient("someone/data", "main", "token", server.url("").toString().trimEnd('/'))
+        server.enqueue(MockResponse().setResponseCode(403).setBody("""{"message":"You have exceeded a secondary rate limit."}"""))
+        assertTrue((runCatching { client.head() }.exceptionOrNull() as SyncProblem).retryable)
+        server.enqueue(MockResponse().setResponseCode(403).setHeader("retry-after", "60").setBody("{}"))
+        assertTrue((runCatching { client.head() }.exceptionOrNull() as SyncProblem).retryable)
+        server.enqueue(MockResponse().setResponseCode(403).setBody("""{"message":"Resource not accessible by personal access token"}"""))
+        val e = runCatching { client.head() }.exceptionOrNull() as SyncProblem
+        assertFalse(e.retryable)
+        assertTrue(e.message!!.contains("Contents"))
     }
 
     @Test

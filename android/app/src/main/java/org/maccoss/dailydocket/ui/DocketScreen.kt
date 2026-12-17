@@ -31,6 +31,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -148,19 +149,27 @@ fun DocketScreen(docket: Docket, request: Request?, onRequestHandled: () -> Unit
 
     editing?.let { e ->
         val item = (e as? Editing.Existing)?.item
-        TodoEditor(
-            item = item,
-            onDismiss = { editing = null },
-            onSave = { title, notes, due, tags ->
-                if (item == null) docket.edit { add(title, notes, due, tags) }
-                else docket.edit { update(item.copy(title = title, notes = notes, due = due, tags = tags)) }
-                editing = null
-            },
-            onDelete = {
-                item?.let { docket.edit { delete(it.id) } }
-                editing = null
-            },
-        )
+        // Keyed by the task, so opening another task (from the widget, with the editor still open)
+        // starts with that task's fields instead of keeping the first one's typing.
+        key(item?.id ?: "new") {
+            TodoEditor(
+                item = item,
+                onDismiss = { editing = null },
+                onSave = { title, notes, due, tags ->
+                    if (item == null) {
+                        docket.edit { add(title, notes, due, tags) }
+                    } else {
+                        // Only the fields the editor shows, onto the task as it is now (see DocketBook.update).
+                        docket.edit { update(item.id) { it.copy(title = title, notes = notes, due = due, tags = tags) } }
+                    }
+                    editing = null
+                },
+                onDelete = {
+                    item?.let { docket.edit { delete(it.id) } }
+                    editing = null
+                },
+            )
+        }
     }
 }
 

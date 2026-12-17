@@ -21,6 +21,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -28,6 +29,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import org.maccoss.dailydocket.BuildConfig
 import org.maccoss.dailydocket.Docket
 import org.maccoss.dailydocket.data.PhoneName
@@ -53,15 +55,26 @@ fun SettingsScreen(docket: Docket, firstRun: Boolean, onClose: () -> Unit) {
     val hasToken = s.token != null
     val uri = LocalUriHandler.current
     val snap = docket.snapshot.value
+    val scope = rememberCoroutineScope()
 
     fun save() {
-        s.repository = repository
-        s.branch = branch
-        s.phoneName = phone
-        if (token.isNotBlank()) s.token = token
-        docket.settingsChanged()
-        onClose()
+        val entered = token
+        scope.launch {
+            docket.applySettings(repository.trim(), branch.trim().ifEmpty { "main" }, phone, entered)
+            onClose()
+        }
     }
+
+    fun signOut() {
+        scope.launch {
+            docket.signOut()
+            onClose()
+        }
+    }
+
+    /** Another repository or branch starts the phone's copy over, dropping unsent edits. */
+    fun movesElsewhere() = s.repository.isNotEmpty() &&
+        (repository.trim() != s.repository || branch.trim().ifEmpty { "main" } != s.branch)
 
     Surface(Modifier.fillMaxSize()) {
         Column(
@@ -100,7 +113,7 @@ fun SettingsScreen(docket: Docket, firstRun: Boolean, onClose: () -> Unit) {
                 if (!firstRun) {
                     TextButton(onClick = {
                         val pending = docket.pendingCount()
-                        if (pending > 0) confirmLoss = "signout" else { docket.signOut(); onClose() }
+                        if (pending > 0) confirmLoss = "signout" else signOut()
                     }) { Text("Sign out") }
                 }
                 Spacer(Modifier.weight(1f))
@@ -112,7 +125,7 @@ fun SettingsScreen(docket: Docket, firstRun: Boolean, onClose: () -> Unit) {
                         else -> null
                     }
                     if (error == null) {
-                        if (repository.trim() != s.repository && s.repository.isNotEmpty() && docket.pendingCount() > 0) confirmLoss = "repository" else save()
+                        if (movesElsewhere() && docket.pendingCount() > 0) confirmLoss = "repository" else save()
                     }
                 }) { Text(if (firstRun) "Connect" else "Save") }
             }
@@ -141,7 +154,7 @@ fun SettingsScreen(docket: Docket, firstRun: Boolean, onClose: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     confirmLoss = null
-                    if (why == "signout") { docket.signOut(); onClose() } else save()
+                    if (why == "signout") signOut() else save()
                 }) { Text("Drop them") }
             },
             dismissButton = { TextButton(onClick = { confirmLoss = null }) { Text("Cancel") } },

@@ -57,7 +57,7 @@ fun MeetingsScreen(briefs: List<MeetingBrief>) {
             item(key = "day-$day") {
                 Text(dayName(day, today), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp, start = 4.dp))
             }
-            items(list, key = { it.eventId }) { BriefCard(it, zone) }
+            items(list, key = { "$day/${it.eventId}" }) { BriefCard(it, zone) }
         }
     }
 }

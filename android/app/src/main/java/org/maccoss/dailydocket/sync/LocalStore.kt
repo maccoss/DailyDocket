@@ -3,6 +3,7 @@ package org.maccoss.dailydocket.sync
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileOutputStream
 
 /**
  * A change made on the phone and not yet in GitHub: the file's new text, or null to remove it.
@@ -23,8 +24,9 @@ data class PendingChange(
 /** What the phone knows about the data repository, kept in one small JSON file. */
 @Serializable
 data class SyncState(
-    /** owner/name the mirror came from; a different one in settings starts the mirror over. */
+    /** owner/name and branch the mirror came from; different ones in settings start it over. */
     val repository: String = "",
+    val branch: String = "",
     /** The commit the mirror matches, so an unchanged repository costs one request to check. */
     val headCommit: String? = null,
     /** Path to blob id for every mirrored file. */
@@ -54,9 +56,42 @@ class LocalStore(private val root: File) {
         return try {
             json.decodeFromString(SyncState.serializer(), stateFile.readText())
         } catch (e: Exception) {
-            // A state file cut short by a crash: the mirror is rebuilt by the next sync. Pending
-            // edits would be lost, which is why every write below goes through a temporary file.
-            SyncState()
+            setAside()
+        }
+    }
+
+    /**
+     * A state file that cannot be read (cut short, or from a version that wrote it differently) is
+     * kept beside the mirror rather than overwritten, since it may hold edits that never reached
+     * GitHub, and the user is told. The mirror itself is rebuilt by the next sync.
+     */
+    private fun setAside(): SyncState {
+        var bad = File(root, "state.bad.json")
+        if (bad.exists()) bad = File(root, "state.bad-${System.currentTimeMillis()}.json")
+        if (!stateFile.renameTo(bad)) stateFile.delete()
+        val fresh = SyncState(
+            problem = "The phone's record of changes waiting to be sent could not be read, so it was kept as ${bad.name} " +
+                "and the list was fetched again. A change made on this phone just before this may be missing; check it and make it again.",
+        )
+        writeAtomically(stateFile, json.encodeToString(SyncState.serializer(), fresh))
+        return fresh
+    }
+
+    /**
+     * Ties the mirror to a repository and branch. A mirror of different ones is dropped with its
+     * pending edits (Settings asks first); a state that has none yet, as before the first sync,
+     * keeps its edits.
+     */
+    fun bind(repository: String, branch: String) {
+        synchronized(lock) {
+            val st = state()
+            if (st.repository == repository && st.branch == branch) return
+            if (st.repository.isNotEmpty() && (st.repository != repository || st.branch.ifEmpty { branch } != branch)) {
+                reset()
+                update { SyncState(repository = repository, branch = branch) }
+            } else {
+                update { it.copy(repository = repository, branch = branch) }
+            }
         }
     }
 
@@ -108,7 +143,12 @@ class LocalStore(private val root: File) {
 
     private fun writeAtomically(f: File, text: String) {
         val temp = File(f.path + ".tmp")
-        temp.writeText(text)
+        // Flushed to the disk before the rename, so a power cut leaves the old file or the new one,
+        // never a renamed empty one.
+        FileOutputStream(temp).use {
+            it.write(text.toByteArray(Charsets.UTF_8))
+            it.fd.sync()
+        }
         if (!temp.renameTo(f)) {
             f.delete()
             check(temp.renameTo(f)) { "Could not save ${f.name}." }

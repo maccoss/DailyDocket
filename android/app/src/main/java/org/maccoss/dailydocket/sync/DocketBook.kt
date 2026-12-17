@@ -32,10 +32,15 @@ class DocketBook(
         }
     }
 
-    /** The mirrored briefs from [from] on, soonest first. */
+    /**
+     * The mirrored briefs from [from] on, soonest first. A meeting that moved to another day can
+     * have a brief in each day's folder until old briefs are pruned; the newest one is its brief.
+     */
     fun briefs(from: LocalDate): List<MeetingBrief> =
         store.paths().filter { BriefFile.isBriefPath(it, from, LocalDate.MAX) }
             .mapNotNull { path -> store.read(path)?.let(BriefFile::parse) }
+            .groupBy { it.eventId }
+            .map { (_, same) -> same.maxBy { it.written?.toInstant() ?: java.time.Instant.MIN } }
             .sortedBy { it.start }
 
     fun add(title: String, notes: String, due: LocalDate?, tags: List<String>, source: TodoSource? = null): TodoItem {
@@ -45,7 +50,22 @@ class DocketBook(
         return item
     }
 
-    fun update(item: TodoItem) = write(item.copy(updated = now(), updatedOn = machine()), "Edit \"${short(item.title)}\"")
+    /**
+     * Applies the editor's fields to the task as it is now, not as it was when the editor opened:
+     * a sync while the editor was open may have brought another computer's change (done, moved),
+     * which a copy taken earlier would quietly undo. A task removed elsewhere meanwhile is not
+     * brought back; the edit is dropped with a notice, and false is returned.
+     */
+    fun update(id: String, change: (TodoItem) -> TodoItem): Boolean {
+        val item = find(id)
+        if (item == null) {
+            store.update { it.copy(notices = (it.notices + "A task was removed on another computer while it was open here, so the edit was not saved.").takeLast(SyncEngine.MAX_NOTICES)) }
+            return false
+        }
+        val edited = change(item)
+        write(edited.copy(id = item.id, updated = now(), updatedOn = machine()), "Edit \"${short(edited.title)}\"")
+        return true
+    }
 
     fun setDone(id: String, done: Boolean) {
         val item = find(id) ?: return

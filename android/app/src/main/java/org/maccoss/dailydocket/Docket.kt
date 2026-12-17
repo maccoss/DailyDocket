@@ -2,6 +2,7 @@ package org.maccoss.dailydocket
 
 import android.content.Context
 import androidx.glance.appwidget.updateAll
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,7 +20,6 @@ import org.maccoss.dailydocket.sync.GitHubClient
 import org.maccoss.dailydocket.sync.LocalStore
 import org.maccoss.dailydocket.sync.SyncEngine
 import org.maccoss.dailydocket.sync.SyncProblem
-import org.maccoss.dailydocket.sync.SyncState
 import org.maccoss.dailydocket.widget.DocketWidget
 import java.io.File
 import java.time.LocalDate
@@ -66,50 +66,63 @@ class Docket(private val context: Context) {
         changed()
     }
 
-    suspend fun sync(): Outcome {
+    suspend fun sync(): Outcome = syncLock.withLock {
+        // Read under the lock: a sign-out or a new repository waits for a running sync, and a
+        // sync queued behind it must see the settings as they are now.
         val token = settings.token
-        if (settings.repository.isBlank() || token == null) return Outcome.Failed
-        return syncLock.withLock {
-            startOver(settings.repository)
-            state.value = state.value.copy(syncing = true)
-            try {
-                SyncEngine(store, GitHubClient(settings.repository, settings.branch, token)).sync()
-                Outcome.Ok
-            } catch (p: SyncProblem) {
-                store.update { it.copy(problem = p.message) }
-                if (p.retryable) Outcome.Retry else Outcome.Failed
-            } catch (e: Exception) {
-                store.update { it.copy(problem = "The sync failed: ${e.message ?: e.javaClass.simpleName}") }
-                Outcome.Failed
-            } finally {
-                state.value = load(false)
-                updateWidget()
-            }
+        val repository = settings.repository
+        val branch = settings.branch
+        if (repository.isBlank() || token == null) return@withLock Outcome.Failed
+        store.bind(repository, branch)
+        state.value = state.value.copy(syncing = true)
+        try {
+            SyncEngine(store, GitHubClient(repository, branch, token)).sync()
+            Outcome.Ok
+        } catch (e: CancellationException) {
+            // The worker was replaced by a newer edit's, or the screen closed: not a failure.
+            throw e
+        } catch (p: SyncProblem) {
+            store.update { it.copy(problem = p.message) }
+            if (p.retryable) Outcome.Retry else Outcome.Failed
+        } catch (e: Exception) {
+            store.update { it.copy(problem = "The sync failed: ${e.message ?: e.javaClass.simpleName}") }
+            Outcome.Failed
+        } finally {
+            state.value = load(false)
+            updateWidget()
         }
     }
 
     /** The edits not yet in GitHub, which changing the repository or signing out would lose. */
     fun pendingCount(): Int = store.state().pending.size
 
-    /** Forgets the mirror and the token: the phone holds nothing from the repository after this. */
-    fun signOut() {
+    /**
+     * Forgets the mirror and the token: the phone holds nothing from the repository after this.
+     * A sync already running finishes first (it holds the lock), so it cannot write the mirror
+     * back after the reset.
+     */
+    suspend fun signOut() {
         settings.token = null
-        store.reset()
+        SyncWorker.cancel(context)
+        syncLock.withLock { store.reset() }
         changed()
     }
 
-    fun settingsChanged() {
+    /**
+     * Saves new settings. A different repository or branch drops the old mirror and its unsent
+     * edits now (Settings asks first), not at the next sync, so edits made in between are kept.
+     */
+    suspend fun applySettings(repository: String, branch: String, phoneName: String, token: String?) {
+        syncLock.withLock {
+            settings.repository = repository
+            settings.branch = branch
+            settings.phoneName = phoneName
+            if (!token.isNullOrBlank()) settings.token = token
+            store.bind(settings.repository, settings.branch)
+        }
         changed()
         SyncWorker.soon(context)
         SyncWorker.schedulePeriodic(context)
-    }
-
-    /** A mirror of a different repository (the settings changed) is dropped, not mixed in. */
-    private fun startOver(repository: String) {
-        if (store.state().repository != repository) {
-            store.reset()
-            store.update { SyncState(repository = repository) }
-        }
     }
 
     private fun changed() {
