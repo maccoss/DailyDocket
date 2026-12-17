@@ -50,3 +50,30 @@ jobs:
           'not json' | & "$env:RUNNER_TEMP/hook/DailyDocket.Hook.exe" guard --claims missing.json
           if ($LASTEXITCODE -ne 2) { throw "The published guard exited $LASTEXITCODE on bad input; expected 2" }
           $global:LASTEXITCODE = 0
+
+  android:
+    name: Android app
+    # The hosted Ubuntu image has the Android SDK, with its licenses accepted, at ANDROID_HOME.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: microsoft
+          java-version: 21
+
+      - name: Test and build
+        run: ./gradlew test assembleRelease --console=plain
+
+      # Signed with the runner's throwaway debug key: for checking a build, not for installing over
+      # one built elsewhere (Android refuses an update signed with a different key).
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: DailyDocket-android
+          path: android/app/build/outputs/apk/release/app-release.apk

@@ -63,6 +63,15 @@ Claude desktop app's. Setup stays a button beside **Refresh** for later.
 To keep your own docket rather than the owner's, make an empty private repository on GitHub and
 enter it in Setup's **Which data repository** box, then add your `config/docket.yaml` to it.
 
+## Android
+
+`android/` holds a companion app for Android with a home screen widget: the to-do list (add, edit,
+tick off, reorder) and the meeting briefs for the coming week, offline included. It talks to the
+same private data repository through GitHub, with a fine-grained access token that can reach only
+that repository (Contents: Read and write); it needs no Claude account. Build it with
+`./gradlew assembleRelease` in `android/` (JDK 17 or later and the Android SDK) and install the APK
+from `android/app/build/outputs/apk/release/`.
+
 ## Building from source
 
 Needs the .NET 10 SDK (`global.json` pins it).
