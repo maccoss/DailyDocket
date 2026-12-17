@@ -60,6 +60,10 @@ src/DailyDocket.Data/        SQLite with SQLCipher: schema, capture ingestion, t
 src/DailyDocket.Hook/        the hook exe, no Core reference, Native AOT     net10.0
 src/DailyDocket.App/         WPF shell, thin                                 net10.0-windows
 src/DailyDocket.Tests/       xUnit v3 + Shouldly                             net10.0-windows
+android/                     the Android app and widget (Kotlin, Compose, Glance), Gradle
+  app/src/main/.../data/     the to-do and brief file formats, ported from Core/Todos and Core/Prep
+  app/src/main/.../sync/     the mirror, the pending edits and the sync with GitHub's git API
+  app/src/main/.../ui/       Compose screens; widget/ holds the Glance widget
 ```
 
 The local model is llama.cpp's `llama-server`, bundled beside the app in `llama\` by `release.yml`
@@ -85,8 +89,29 @@ dotnet test --project src/DailyDocket.Tests/DailyDocket.Tests.csproj
 - Publishing the hook ahead of time needs Visual Studio's C++ build tools.
 - Both `win-x64` and `win-arm64` are published; nothing may depend on x64 emulation.
 
+### The Android app
+
+`android/` is a Gradle project; it needs JDK 17 or later and the Android SDK (platform 35), with
+`sdk.dir` in `android/local.properties` (git-ignored).
+
+```powershell
+cd android
+./gradlew test assembleRelease
+```
+
+- Its version is read from `Directory.Build.props`, so it shares the desktop's CalVer.
+- The to-do and brief formats are ported, not shared: a change to `DataRepository.Format`,
+  `TodoRules` or `BriefFile` needs the same change in `android/.../data/`, whose tests pin the same
+  text as `TodoTests.cs`. `DAILYDOCKET_REPO=<a clone of the data repository>` runs `RealDataTest`,
+  which reads every real task and brief in place and checks each task writes back unchanged.
+- The release build is signed with the debug key unless `DAILYDOCKET_ANDROID_KEYSTORE` (and its
+  password, alias and key password variables) are set. Android installs an update only over an APK
+  signed with the same key, so build a phone's updates on the same machine, or move to a release key
+  once (which means uninstalling the old build first).
+
 CI (`.github/workflows/ci.yml`) builds, tests and publishes the AOT hook on an x64 and an ARM64
-Windows runner for every pull request and push to `main`. Locally, an AOT publish needs
+Windows runner for every pull request and push to `main`, and tests and builds the Android app on
+Ubuntu (the APK is uploaded as a build artifact). Locally, an AOT publish needs
 `C:\Program Files (x86)\Microsoft Visual Studio\Installer` on PATH (for `vswhere.exe`).
 
 ## Versioning and releases

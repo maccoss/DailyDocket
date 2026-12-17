@@ -384,6 +384,35 @@ The to-dos and Handled marks live in `maccoss/DailyDocket-Data` as designed: `to
 - **Tray and notifications.** Minimizing hides the window to a Windows Forms `NotifyIcon` (setting `MinimizeToTray`); the view model keeps syncing. After each sync and each outbox change, `NoticeRules` compares owed email, owed Slack and Held or Failed outbox items with the last look (the first look at start is only a baseline) and shows a balloon, which Windows 10 and 11 present as a notification; clicking it opens that tab and conversation. The icon's menu sets `Notify`: only Held or Failed replies (the default, since most of what the tabs list is old and waits for the next look), everything, or nothing. The setting narrows what is announced, never the baseline, so widening it does not announce the backlog. Balloons were chosen over toasts because unpackaged toasts need an app identity and a Start-menu shortcut.
 - **Not yet:** the offline local-model brief, staleness from new messages in a brief's source threads, pruning old verdict and brief files, and a Slack deep sweep.
 
+### The Android app (December 2026)
+
+A Kotlin app (Compose, with a Glance home screen widget) in `android/`, for the to-do list and the
+meeting briefs away from the computers. It needs neither Claude nor the connectors: both live in the
+data repository already, so the phone is one more writer of `todos/` and a reader of `briefs/`.
+
+- **GitHub's git database API, not git.** A fine-grained token that reaches only the data
+  repository (Contents: read and write), entered by Mike and encrypted with an Android Keystore key.
+  No GitHub app or OAuth registration, in keeping with the rule against registering apps.
+- **A mirror and an outbox, like a working copy.** The phone keeps the files of `todos/` and of
+  `briefs/` for today through the next seven days in its private storage, with each file's blob id.
+  Edits are written at once as pending changes laid over the mirror, so the app and the widget work
+  offline. Only files whose blob changed are downloaded; an unchanged branch costs one request.
+- **One commit per sync.** Pending changes go out as one tree and commit, and the branch is moved
+  with `force: false`, so a push from a computer in between is refused, pulled, and the commit
+  retried. Commit messages are the desktop's ("Done ... and 2 more"), four seconds after the last
+  edit (WorkManager, which also waits for a connection), every half hour, and when the app opens.
+- **Conflicts follow the desktop's rule.** A pending edit whose file's blob changed on GitHub is a
+  conflict: the later `updated` wins; a task removed elsewhere drops the phone's edit; a removal on
+  the phone gives way to an edit made elsewhere. The phone has no set-aside branch, so a notice says
+  which change was kept.
+- **The formats are ported, not shared.** `TodoFile` writes a task line for line as
+  `DataRepository.Format` does (checked against every real task: all write back unchanged), and
+  `BriefFile` reads what `BriefFile.Format` writes. Edits are signed `updatedOn: <phone name>`.
+- **Not on the phone:** the schedule (it is in Google Calendar, not the repository; briefs carry
+  each meeting's title and start), email and Slack, Handled marks, and writing briefs.
+- **Installing:** the APK is side-loaded. An update installs only over an APK signed with the same
+  key, so one machine builds the phone's updates until a release key exists.
+
 ## Open decisions
 
 Each has a recommendation, so work can start on the defaults.

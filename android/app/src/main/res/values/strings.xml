@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DailyDocket</string>
+    <string name="widget_name">DailyDocket to do</string>
+    <string name="widget_description">Your to-do list and next meeting; tick tasks off from the home screen.</string>
+</resources>
