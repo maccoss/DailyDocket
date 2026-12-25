@@ -52,9 +52,7 @@ src/DailyDocket.Core/        all logic, no UI types                          net
   Sync/                      GitClient (from LabOps); SyncService comes with the to-do repository
   Nightly/                   the nightly jobs' lease (state/lease.yaml), schedule and runner
   Prep/                      meeting prep: event selection, brief files, the per-event runs
-  Drafting/                  draft prompts, reply guides, Claude or the local model (DraftRouting)
-  LocalModel/                llama-server: LlamaServer (start, ask, stop when idle), LocalModelSetup,
-                             ModelDownloader (the pinned model, resumable)
+  Drafting/                  Draft with Claude: the prompt, reply guides, house style and Defuse
   Verdicts/                  verdicts shared through git (verdicts/email, verdicts/slack)
   Notifications/             what is new enough to notify about
 src/DailyDocket.Data/        SQLite with SQLCipher: schema, capture ingestion, the tabs' queries
@@ -67,8 +65,8 @@ android/                     the Android app and widget (Kotlin, Compose, Glance
   app/src/main/.../ui/       Compose screens; widget/ holds the Glance widget
 ```
 
-The local model is llama.cpp's `llama-server`, bundled beside the app in `llama\` by `release.yml`
-(one pinned build per runtime); a development build needs `LocalServerPath` in settings.json.
+Drafts come only from Claude. A local model was tried (26.6 and 26.7) and removed because its drafts
+were not good enough; read `docs/design.md`, AI help, before proposing one again.
 
 Code copied from LabOps (`uw-maccosslab/LabOps`, `src/LabOps.Core`) keeps its comments; when a
 fix lands in one copy, consider whether the other needs it.
@@ -87,7 +85,6 @@ dotnet test --project src/DailyDocket.Tests/DailyDocket.Tests.csproj
   little Claude usage) into a temporary folder, deleted afterward since it holds real mail;
   `DAILYDOCKET_KEEP=1` keeps it, and `DAILYDOCKET_INSPECT=<that folder>` prints what the tabs would
   show (delete the folder when done).
-- `DAILYDOCKET_LIVE_DOWNLOAD=1` fetches a few MB of the real local model, pauses and resumes.
 - Publishing the hook ahead of time needs Visual Studio's C++ build tools.
 - Both `win-x64` and `win-arm64` are published; nothing may depend on x64 emulation.
 

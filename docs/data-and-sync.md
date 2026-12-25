@@ -49,7 +49,7 @@ briefs/<date>/<eventId>.md            a meeting brief, written by the nightly co
 state/lease.yaml                      which computer runs the nightly jobs, and when they are next due
 labels/need-reply/<threadId>.yaml     a thread the app put the need-reply label on in Gmail, and which label (mail.needReplyLabel)
 config/docket.yaml                    the owner's addresses, calendars, Slack id, nightly settings
-config/replies/*.md                   reply guides that Draft follows for matching email (Claude and the local model)
+config/replies/*.md                   reply guides that Draft with Claude follows for matching email
 ```
 
 A task file looks like this:

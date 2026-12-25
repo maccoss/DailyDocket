@@ -36,9 +36,27 @@ public sealed class AppTests
         }
     }
 
-    /// <summary>On any computer: the display keys beside the adapters are closed to users, and must not stop it.</summary>
+    /// <summary>26.6 and 26.7 saved the local model's choices; the app without one must keep the rest.</summary>
     [Fact]
-    public void Graphics_memory_can_be_read() => DailyDocket.App.Services.GraphicsMemory.DedicatedBytes().ShouldBeGreaterThanOrEqualTo(0);
+    public void Settings_saved_with_a_local_model_still_load()
+    {
+        var file = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(file, """{ "PullIntervalMinutes": 25, "LocalModelFile": "C:\\models\\a.gguf", "LocalModelOnGpu": true, "LocalServerPath": null, "LocalModelAlias": "phi-4-mini" }""");
+            var store = new DailyDocket.Core.Infrastructure.SettingsStore(file);
+
+            var settings = store.Load();
+            settings.PullIntervalMinutes.ShouldBe(25);
+
+            store.Save(settings);
+            File.ReadAllText(file).ShouldNotContain("LocalModel");
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
 
     [Theory]
     [InlineData(30, "30m")]

@@ -162,13 +162,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public TodoViewModel Todos { get; }
 
-    /// <summary>Shows or hides Draft locally in both reply boxes after the tray menu changes the local model.</summary>
-    public void LocalModelChanged()
-    {
-        MailCompose.RefreshLocalModel();
-        SlackCompose.RefreshLocalModel();
-    }
-
     public ComposeViewModel MailCompose { get; }
 
     public ComposeViewModel SlackCompose { get; }
@@ -1192,7 +1185,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             connection = "Syncing";
         }
 
-        return $"{connection} · calendar {When(JobPlans.Calendar)} · mail {When(JobPlans.Mail)} · Slack {When(JobPlans.Slack)} · {OutboxSummary()} · local model not set up";
+        return $"{connection} · calendar {When(JobPlans.Calendar)} · mail {When(JobPlans.Mail)} · Slack {When(JobPlans.Slack)} · {OutboxSummary()}";
     }
 
     private string OutboxSummary()

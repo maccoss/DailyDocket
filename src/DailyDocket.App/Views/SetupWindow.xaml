@@ -70,20 +70,6 @@
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
 
-                <!-- Optional, so it is not a row of the checklist. The download goes on after this closes. -->
-                <Border Padding="28,14,0,12" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" DataContext="{Binding Offline}">
-                    <DockPanel>
-                        <Button DockPanel.Dock="Right" Content="{Binding ButtonLabel}" Command="{Binding SetUpCommand}" Margin="12,0,0,0" VerticalAlignment="Center"
-                                Visibility="{Binding CanSetUp, Converter={StaticResource BoolToVisibility}}" />
-                        <Button DockPanel.Dock="Right" Content="Pause" Command="{Binding PauseOrDismissCommand}" Margin="12,0,0,0" VerticalAlignment="Center"
-                                Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}" />
-                        <StackPanel>
-                            <TextBlock Text="Offline drafting" FontWeight="SemiBold" />
-                            <TextBlock Text="{Binding Detail}" Style="{StaticResource Muted}" TextWrapping="Wrap" />
-                        </StackPanel>
-                    </DockPanel>
-                </Border>
-
                 <!-- Whose docket: the private repository holding the to-dos, Handled marks and docket.yaml. -->
                 <Border Padding="28,14,0,12" Visibility="{Binding Checked, Converter={StaticResource BoolToVisibility}}">
                     <StackPanel>

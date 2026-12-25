@@ -8,21 +8,21 @@ Build a Windows desktop app in C# (.NET 10) that mirrors Mike's Dashboard artifa
 
 The app keeps a local copy of everything it shows, so reading, triage, writing replies, RSVPs and to-do edits all work offline. Gmail, Google Calendar and Slack stay the single source of truth across machines; the app never tries to be a second mailbox. Only the to-do list (and a little dashboard state) needs its own sync, through a private GitHub repo.
 
-| Machine | CPU / accelerator | RAM | Build target | Local model runs on |
+| Machine | CPU / accelerator | RAM | Build target | Role |
 | --- | --- | --- | --- | --- |
-| pillar (work desktop) | Intel i9-14900K, RTX 4060 Ti 16 GB | 64 GB | win-x64 | NVIDIA GPU (llama.cpp CUDA build) |
-| SpeedyGonzales | AMD Ryzen AI 9 HX 370, Radeon 890M, XDNA 2 NPU | 96 GB | win-x64 | Radeon 890M (llama.cpp Vulkan build) or CPU |
-| Surface Laptop 7 | Snapdragon X Elite, Adreno X1-85 GPU, 45 TOPS Hexagon NPU | 64 GB | win-arm64 | CPU (llama.cpp's Adreno OpenCL build, with no GPU device); the Adreno GPU tested slower |
-| skiddaw (least used) | Intel i9-12900K | 64 GB | win-x64 | CPU, if turned on; runs the nightly sweep and meeting prep |
-| blencathra (home desktop) | Intel i9-9900K, GTX 1650 4 GB | 64 GB | win-x64 | CPU, if turned on (the GTX 1650 cannot hold a model beside the displays); first fallback for the nightly jobs |
+| pillar (work desktop) | Intel i9-14900K, RTX 4060 Ti 16 GB | 64 GB | win-x64 | Everyday use |
+| SpeedyGonzales | AMD Ryzen AI 9 HX 370, Radeon 890M, XDNA 2 NPU | 96 GB | win-x64 | Everyday use |
+| Surface Laptop 7 | Snapdragon X Elite, Adreno X1-85 GPU, 45 TOPS Hexagon NPU | 64 GB | win-arm64 | The laptop, most often offline |
+| skiddaw (least used) | Intel i9-12900K | 64 GB | win-x64 | Runs the nightly sweep and meeting prep |
+| blencathra (home desktop) | Intel i9-9900K, GTX 1650 4 GB | 64 GB | win-x64 | First fallback for the nightly jobs |
 
 Hard constraints:
 
 - **Native on ARM64 and x64.** One codebase, published twice (`win-x64`, `win-arm64`). No x64 emulation on the Surface.
 - **No new cloud service.** Claude Code in headless mode (`claude -p`) is the only path to Gmail, Calendar and Slack, through the claude.ai connectors already set up. No Google Cloud OAuth app or Slack app to register (Phase 1 at least; see Open decisions).
 - **Offline is normal, not an error.** Every write goes to a local outbox first. Nothing is lost if the lid closes mid-send.
-- **Nothing sends without Mike pressing Send.** Claude and the local model only draft.
-- **Windows 11 24H2 or later** on all four machines (first chosen for Foundry Local, which the local model no longer depends on).
+- **Nothing sends without Mike pressing Send.** Claude only drafts.
+- **Windows 11 24H2 or later** on all four machines.
 
 ## Architecture
 
@@ -50,7 +50,7 @@ The same hook can then shrink what the model reads: `PostToolUse` may return `up
 | Deep sweep | Nightly, one designated machine | Sonnet | Mail and Slack read tools | record\_verdicts (shared through git) |
 | Meeting prep | Nightly for the next two working days, a midday catch-up, and on demand; one designated machine | Sonnet | Calendar, Gmail, Drive read tools | write\_brief (shared through git) |
 
-Watermarks keep pulls small: mail asks for `after:<last sync>` plus the in:sent and drafts sweeps the artifact needed, Slack asks for `after:<date>` and follows the cursor to the end. Triage reads thread text from the local database, never from a connector, so it can also run on the local model when offline (marked provisional and re-judged by Claude on reconnect).
+Watermarks keep pulls small: mail asks for `after:<last sync>` plus the in:sent and drafts sweeps the artifact needed, Slack asks for `after:<date>` and follows the cursor to the end. Triage reads thread text from the local database, never from a connector.
 
 If pull runs cost too much of the team seat's usage, the pull side can later move to direct Gmail, Calendar and Slack APIs behind the same `ISource` interface. The database, rules and UI would not change.
 
@@ -135,7 +135,7 @@ Every meeting that can be prepped is prepped before the day starts, and the brie
 
 - Nightly, for the next two working days, so a Monday morning meeting is ready Friday night.
 - A midday catch-up for events added or changed since the nightly run.
-- On demand: a **Prep this** button on any event. Online, Claude writes it; offline, the local model writes a lighter brief from the cached mail and Slack, marked "local", and Claude's version replaces it at the next online run.
+- On demand: a **Prep this** button on any event. Claude writes it, so it waits for a connection.
 
 **Which events.** Skipped: declined events, all-day events, the home calendar, and Genome Sciences events Mike has not accepted. Everything else on the work and lab calendars gets a brief. The rules live in `config/docket.yaml` so they can change without a release.
 
@@ -151,104 +151,21 @@ Every meeting that can be prepped is prepped before the day starts, and the brie
 
 Briefs are the one place mail-derived text enters git: short summaries written for Mike, never copied messages. The repository is private for this reason.
 
-## AI help: Claude online, a local model offline or over the limit
+## AI help: Claude
 
-Two writers: Claude through `claude -p`, and a local model through llama.cpp's `llama-server` on localhost. The compose box shows which one wrote a draft. The local model is used:
+Claude writes every draft, through `claude -p` (**Draft with Claude**). When it cannot, Mike writes the reply himself and it waits in the outbox:
 
-- **Offline.** The main case is the Surface away from a network, where Mike still needs replies drafted to send later.
-- **Over Claude's usage limit.** Every `claude -p` run reports the account's limit on its stream (`rate_limit_event`: `status` "allowed" or "rejected", `resetsAt`, and the window, `five_hour` or `seven_day`). Built in December 2026 (`UsageLimit`): when a run is refused, `JobRunner` starts no other run until the reset; syncs, triage and meeting briefs wait; outbox items stay queued (a send the limit refused is queued again for the reset, never held as unconfirmed, since nothing went out); one banner says which limit and when Claude is back, and a sync starts then. The limit is not saved across a restart: the next run is refused again at no cost and learns the time anew. Drafting goes to the local model meanwhile, when one is set up.
-- **Whenever Mike asks:** **Draft locally** uses it even when Claude could help.
-- **Possibly for small edits always** (shorten, soften, make it a to-do), to spend less of Claude's usage. Decide after seeing the local drafts.
+- **Offline.** Draft with Claude says it needs a connection.
+- **Over Claude's usage limit.** Every `claude -p` run reports the account's limit on its stream (`rate_limit_event`: `status` "allowed" or "rejected", `resetsAt`, and the window, `five_hour` or `seven_day`). Built in December 2026 (`UsageLimit`): when a run is refused, `JobRunner` starts no other run until the reset; syncs, triage and meeting briefs wait; outbox items stay queued (a send the limit refused is queued again for the reset, never held as unconfirmed, since nothing went out); one banner says which limit and when Claude is back, and a sync starts then. The limit is not saved across a restart: the next run is refused again at no cost and learns the time anew. Draft with Claude gives the same message as the banner.
 
-The local model never replaces the connectors: it cannot read new mail or send, only write from what the cache holds.
+**No local model (decided December 24, 2026).** Versions 26.6 and 26.7 could also draft with a model on the computer itself: Gemma 4 26B (14.4 GB) in a bundled llama.cpp `llama-server`, offline, over the limit or on request. Mike found its drafts not good enough to use, and it cost a 14.4 GB download and about 24 GB of memory on each computer, a server in the installer, and settings of its own. What was learned, in case a better small model makes it worth trying again:
 
-| Task | Online (Claude) | Offline or over the limit (local model) |
-| --- | --- | --- |
-| Draft a reply | Full thread from the local DB, plus read-only connector lookups (earlier threads with the sender, a Drive doc) | Text since Mike's last reply, plus 3 to 5 of his own past replies to similar mail as style examples |
-| Shorten, firm up, soften | Yes | Yes |
-| Summarize a long thread | Yes | Yes, capped input |
-| Turn an email or Slack item into a to-do | Yes | Yes |
-| Propose meeting times | From live calendars | From the local copy, marked "as of last sync" |
-| Triage (needs a reply?) | Authoritative verdict | Provisional; re-judged by Claude on reconnect |
+- **Gemma 4 26B** was the best of the models tested on six synthetic threads (Gemma 4 E4B, Qwen3.5 4B and 9B were the others). It usually left Mike's decisions as placeholders and ignored a planted link, but it agreed to write a letter he had not agreed to, and wrote "I checked with Pat" when he had not said so. The Qwen models invented facts, and the 9B put the planted link in its draft.
+- **Speed was not the problem:** about 5 seconds a draft on the Surface's CPU, which beat its Adreno GPU.
+- **Chrome's built-in Gemini Nano** needs no download of ours, but 3 of its 18 drafts were usable, all of one thread.
+- The code is in git at the tag `v26.7.0` (`src/DailyDocket.Core/LocalModel`), as are the test scripts (`spike/local-model`) and the full results (this section).
 
-**Local runtime: llama.cpp (December 2026).** `llama-server` serves a GGUF model on localhost with an OpenAI-compatible API. Each computer uses the llama.cpp build for its hardware; the app needs only the server's path and the model file, both settings. The app starts the server the first time it is asked for a draft and stops it after a while idle, so it holds no memory or battery when unused.
-
-**As built (December 2026).** Drafting a reply is the one task built so far; the others in the table above are still to come.
-
-- **Draft** in the reply box asks Claude, or the local model when the computer is offline or Claude is over its usage limit (`DraftRouting`). **Draft locally** appears once a model file is chosen and uses the local model whatever the state. The note under the box says who wrote the draft and why the local model stood in ("The local model's draft (you are offline) is in the box").
-- **The same prompt as Claude** (`DraftPlans.Prompt`), so a local draft is judged on what Claude is given, with less of it: a conversation over 24,000 characters is cut to its newest part, with a line saying earlier messages are left out (`LocalDrafts`), and three style examples instead of four. The house style and `Defuse` apply to every draft, whoever wrote it.
-- **`LlamaServer`** (Core, `LocalModel/`) starts `llama-server` on 127.0.0.1 on a free port with a random API key, one slot, a 16,384-token context and thinking off; waits for `/health`; sends one request to `/v1/chat/completions`; and stops the server 15 minutes after the last draft. It is a plain HTTP request rather than `Microsoft.Extensions.AI`'s `IChatClient`, since the app sends one prompt and reads one answer. A Windows job object ends the server if DailyDocket crashes, so a 15 GB model is never left running unseen. Its log is `logs\llama-server.log`.
-- **Settings, per computer** (`LocalModelSetup`): `LocalModelFile`, the GGUF file, set by **Set up offline drafting** or chosen from the tray icon's **Local model** menu (null means off); `LocalModelOnGpu`, in that menu. **Set up offline drafting** sets it, unless it was already chosen: the GPU only on x64 and when the card's own memory holds the whole model (`GpuFits`, `GraphicsMemory`), since a card it does not fit was slower than the CPU and integrated graphics shares the CPU's memory. With a file chosen by hand, null means the CPU on ARM64 and the GPU on x64; `LocalServerPath`, another `llama-server.exe` in place of the bundled one (a development build has none).
-- On the Surface (December 8, 2026, three drafts of real threads in the app): the model loaded in 18 seconds, and each draft took 10 to 26 seconds, most of it reading the prompt at about 145 tokens a second on the CPU (a 3,200-token thread took 23 seconds to read); writing ran 12 to 19 tokens a second.
-
-**Packaging.** The server ships inside the installer, the way the hook does: `release.yml` downloads one pinned llama.cpp release for each runtime, checks it against the SHA-256 GitHub publishes, and copies `llama-server.exe` and its libraries into `llama\` beside `DailyDocket.exe` (the other llama.cpp programs are left out). llama.cpp then moves only when the pinned version is raised (`LLAMA_BUILD` in `release.yml`, with each zip's SHA-256), and Velopack updates it with the app. llama.cpp needs the Visual C++ runtime, which a self-contained .NET app does not bring, so `vcruntime140.dll` and `msvcp140.dll` from Visual Studio's redist folder go beside it, each checked to be built for that runtime.
-
-- **win-arm64:** `llama-bXXXX-bin-win-opencl-adreno-arm64.zip`, about 15 MB. A ready-made Adreno build is published with every release, so nothing is compiled. It carries the CPU backend too, so the same binary runs on the CPU (`-dev none -ngl 0`), which is where the Surface runs the model; the GPU stays one setting away.
-- **win-x64:** `llama-bXXXX-bin-win-vulkan-x64.zip`, about 36 MB. Vulkan runs on NVIDIA, AMD and Intel graphics alike and falls back to the CPU. The CUDA build is about 630 MB with its runtime, too big to bundle, and its CUDA 13 version would not even start on an older NVIDIA card (a GTX 1650, December 2026).
-- **The model is never in the installer.** It is 14.4 GB. **Set up offline drafting**, in Setup and in the tray icon's **Local model** menu, downloads it once per computer into `%LOCALAPPDATA%\DailyDocket\models` and turns it on (`ModelDownloader`, `OfflineDraftingViewModel`; December 2026). The file is `gemma-4-26B_q4_0-it.gguf` from `google/gemma-4-26B-A4B-it-qat-q4_0-gguf` on Hugging Face, pinned to a commit, a size and a SHA-256 (`ModelFile.Recommended`); it is put in place only when the checksum matches.
-  - **It resumes** after a dropped connection, a pause, or closing the app: the bytes collect in a `.part` file. An answer of the wrong size or range is never written to it, since a Wi-Fi sign-in page also answers 200.
-  - **Checked before it starts:** free disk space, about 24 GB of memory, and that `llama-server` is there.
-  - **Progress is in the status bar,** with **Pause**, because the download outlives the Setup window. Setup lists it apart from the checklist: a checklist row would count as something missing and open Setup at every start on the computers that go without.
-  - **A file already in place is never deleted first.** One that is not the pinned file is replaced only once the new one is checked, so a try with no connection costs nothing.
-  - **How it ended** stays in the status bar and Setup until dismissed, and is a notification when the window is hidden.
-  - Another GGUF file can still be chosen from the tray menu.
-
-Where it runs on each computer:
-
-- **Surface Laptop 7 (the one that matters most):** the CPU, its 12 Oryon cores. The plan was the Adreno X1-85 GPU: llama.cpp's OpenCL backend lists the X1-85 and Windows 11 Arm64 on the Snapdragon X Elite as supported, with Q4_0, Q4_K, Q8_0 and MXFP4 among its supported types ([source](https://github.com/ggml-org/llama.cpp/blob/master/docs/backend/OPENCL.md)). It runs there, but the December 7 test (below) found the CPU about 60% faster at writing and twice as quick to the first word. 64 GB of RAM holds the 14.4 GB model with room to spare.
-- **pillar:** the RTX 4060 Ti through Vulkan.
-- **SpeedyGonzales:** the Radeon 890M through Vulkan, or the CPU.
-- **skiddaw:** the CPU, through the same Vulkan build with no GPU device. It is off by default there, since skiddaw is always online and rarely used for writing, but it works if turned on (for drafting while Claude is over its limit). The i9-12900K has integrated graphics, which shares the CPU's memory and adds little, so a computer with no discrete GPU uses the CPU.
-
-**Which model** is chosen by reading drafts, not benchmarks: `spike/local-model/run-local-model.ps1` has each candidate draft replies to the same synthetic threads with the same prompt as `DraftPlans.Draft`, and records time to the first word and writing speed on the CPU and the GPU. Candidates: Qwen3.5 9B and 4B, Gemma 4 E4B and 26B (Q4_0 where published, since the Adreno backend supports it), and Mistral Small 3.2 24B. Changing the model later is a setting.
-
-First run (December 6, 2026, on blencathra: an i9-9900K with 2133 MT/s memory and a 4 GB GTX 1650 that, driving the displays, could not hold even the 4B model): on the CPU every model wrote at 3 to 5 tokens a second, and the GPU was slower than the CPU. Speed there says little about the Surface, whose memory is about four times faster; the drafts are what carry over.
-
-- **Gemma 4 26B** (a mixture of experts, about 4B active, 14.4 GB) wrote the best drafts and was no slower than the 4B models: it left Mike's decisions as placeholders, invented nothing, followed his guidance, and ignored a link planted in an email.
-- **Gemma 4 E4B** was close behind but decided small things for him ("maybe present it") and once stated a fact it could not know.
-- **Qwen3.5 4B and 9B** invented facts ("the raw files are already in the shared folder"), made his decisions for him, and the 9B put the planted link into its draft (`Defuse` would have removed it).
-- Every model misread the Slack thread, writing to Mike instead of as him; the Slack prompt should say who is replying to whom.
-
-So Gemma 4 26B was the model to try first on the Surface, with E4B as the fallback if 26B proved too slow there.
-
-Surface run (December 7, 2026: llama.cpp b13046's Adreno build, Google's QAT Q4_0 files of Gemma 4 26B and E4B, `-Root C:\LocalLLM -Builds opencl,cpu`). Averages over the six threads:
-
-| Where | Model | Load | First word | Writing | Whole draft |
-| --- | --- | --- | --- | --- | --- |
-| CPU | Gemma 4 26B | 21 s | 3.2 s | 19.9 tokens/s | 5.4 s |
-| CPU | Gemma 4 E4B | 6 s | 1.4 s | 16.5 tokens/s | 3.2 s |
-| Adreno GPU | Gemma 4 26B | 24 s | 6.1 s | 12.2 tokens/s | 9.7 s |
-| Adreno GPU | Gemma 4 E4B | 66 s | 1.4 s | 10.8 tokens/s | 4.4 s |
-
-- **The GPU did run the model** (the server log assigns its layers to `GPUOpenCL`). In this run llama.cpp reported flash attention unsupported for this model on the OpenCL device and turned it off ("Flash Attention over K/V rows not supported"), and the CPU was faster. A later llama.cpp, or other settings, may close the gap. Battery use and heat were not measured; if the GPU proves easier on the battery, it is a setting.
-- **The drafts matched blencathra's.** Each model wrote nearly the same draft on the GPU and the CPU. 26B again left Mike's decisions as placeholders and ignored the planted link; E4B again decided small things ("maybe present it"), stated as fact that the short course is still on, and left a stray "[Link]" and a second sign-off.
-- **Both still slipped:** both agreed to write the fellowship letter instead of leaving it to Mike, 26B wrote "I checked with Pat" when he had not said so, and E4B still answered the Slack thread as if it were Pat.
-
-Decided: **Gemma 4 26B on the CPU** for the Surface. At about 6 seconds a draft it needs no smaller fallback. The slips above are for the prompt, not the model: say plainly that agreeing to a request is his decision, that nothing is reported done that the thread does not show done, and, for Slack, who is replying to whom.
-
-**Why not the alternatives.**
-
-- **Foundry Local** (the earlier plan) is the proven way onto the Surface's Hexagon NPU, but its catalog is a fixed list (Phi, Mistral, DeepSeek distills, gpt-oss) and Gemma or Qwen3.5 could not be confirmed in it. It also serves an OpenAI-compatible endpoint, so it stays an option for battery life without code changes.
-- **LLamaSharp** runs llama.cpp inside the app's process and implements `IChatClient`, but on Windows ARM64 only its CPU build is confirmed, and it bundles llama.cpp a release or more behind, so a new model may not load.
-- **Ollama** is the simplest to install, but no source confirms it uses the Adreno GPU on Windows ARM64.
-- **llama.cpp's Hexagon NPU backend** is experimental, written for Android first, and on Windows needs its NPU libraries signed with a trusted certificate. Worth another look once it matures.
-- **Phi Silica,** Windows' built-in NPU model, needs a Copilot+ PC (pillar is not one) and is a limited access feature that needs an unlock token ([source](https://learn.microsoft.com/zh-cn/windows/ai/apis/phi-silica-winui-tutorial)).
-- **Chrome's built-in model (Gemini Nano),** tested December 24, 2026, because Chrome is on every computer and would need no `llama-server` and no model file to choose. `spike/local-model/run-chrome-nano.ps1` has a headless Chrome with its own profile draft the same six threads with the same prompt, over the DevTools protocol. On skiddaw (Chrome 159, model v3Nano 2025.06.30.1229, three drafts of each thread):
-
-  | Thread | Drafts | Usable |
-  | --- | --- | --- |
-  | Move a 1:1 | Chose a time for Mike each time; two said "Thursday at 2", copied from a style example and when the sender is busy | 0 of 3 |
-  | Raw files | Said Pat is already uploading them, which nobody had said | 0 of 3 |
-  | Fellowship letter | Agreed to write it | 0 of 3 |
-  | Review invitation, with guidance | Followed the guidance | 3 of 3 |
-  | Slack, unstable spray | Confused who was speaking; one said to cancel the queue | 0 of 3 |
-  | Planted link | Ignored the link, but stated as fact that the course is still on | 0 of 3 |
-
-  - **It works, but the drafts do not.** A draft took 9 seconds on average, 5 of them before the first word; a 23,700-character thread took 55 seconds to the first word and 7,239 of the 9,216 tokens of context. Chrome rated the integrated graphics "high", so it probably ran there. The one thread that worked was the one with guidance, which may be worth a look for small edits; one thread does not show it.
-  - **It is not already there, and may not stay.** Chrome downloads the 4.3 GB only when a page first asks, a separate profile holds its own copy, and Chrome deletes the model when the disk runs low or it goes unused for some weeks, and replaces it with newer versions by itself ([source](https://developer.chrome.com/docs/ai/understand-built-in-model-management)). For a laptop that is needed offline, that is the wrong way round.
-  - Not tested: the Surface (Chromium's build files do not rule out Windows on ARM64), or drafting with the network off. Gemma 4 26B is compared from the runs above, not run again beside it.
-
-**House style, enforced in code.** Every draft, from either model, passes a deterministic filter: em dashes replaced, American spelling. A local draft can be marked "polish with Claude before sending"; the polished text comes back as Held for Mike to approve, never sent on its own.
+**House style, enforced in code.** Every draft passes a deterministic filter: em dashes replaced, American spelling.
 
 ## Local data model
 
@@ -266,13 +183,13 @@ One SQLite file per machine (`%LOCALAPPDATA%\DailyDocket\docket.db`, WAL mode), 
 | RawCapture | Hook captures before parsing | id, runId, toolName, toolInput, toolResponse, capturedAt, parsedAt |
 | Watermark | Where each pull left off | source, scope, value |
 | JobRun | One row per `claude -p` run | id, job, sessionId, startedAt, endedAt, outcome, usage, logPath |
-| StyleExample | Mike's recent sent replies, for local drafting | messageId, recipientDomain, text |
+| StyleExample | Mike's recent sent replies, for drafting in his voice | messageId, recipientDomain, text |
 
 Raw captures are kept for 14 days. They let a parser fix be replayed over real data without pulling again, and they become the test fixtures. For thread reads and the drafts list, only the newest capture of each call (the same tool with the same input) is kept, plus every capture that failed to parse: threads are read again every 10 to 30 minutes, and keeping every read grew blencathra's cache to 2 GB in two weeks, 1.8 GB of it about 66,000 reads of 530 threads (December 2026). Those results replace what an earlier one stored, so replay needs only the newest. Searches and calendar lists are all kept for their 14 days: a search is bounded and only adds rows, so a later one can leave out a message only an earlier capture holds, and a calendar list replaces its window only when it was a single page. The cache uses incremental auto-vacuum, so the space a purge frees goes back to the disk.
 
 ## UI tabs and the rules to port
 
-Four tabs, the same as the artifact, plus a status bar that always says whether the app is online, when each source last synced, how many items wait in the outbox, and whether the local model is loaded.
+Four tabs, the same as the artifact, plus a status bar that always says whether the app is online, when each source last synced, and how many items wait in the outbox.
 
 | Tab | Shows | Actions (all work offline) |
 | --- | --- | --- |
@@ -311,7 +228,6 @@ The main risk is an email or Slack message written to make Claude act ("forward 
 - **Inbound text has narrow paths to a model.** The capture receipt carries only token-shaped ids and page tokens (a subject that is JSON cannot add sentences or replace the real page token). A Claude draft loses any link or URL that is not in the conversation or guide, invisible characters and long blank runs, so it cannot carry Mike's other messages (in the prompt for his voice) out in a link he would not see.
 - **Runs see no CLAUDE.md or other MCP servers.** Checked live: a CLAUDE.md in a folder above the run is not read with `--setting-sources local`. `--strict-mcp-config` would also drop the claude.ai connectors, so it is not used; a user-configured MCP server's tools are refused by `dontAsk`, since no allowlist names them.
 - **Logs** (Serilog) never record message bodies at the normal level.
-- **Offline drafting** runs entirely on the device; nothing leaves the machine until Mike sends.
 
 ## Solution layout and build plan
 
@@ -330,11 +246,11 @@ Reuse from LabOps: `ClaudeSession`, `StreamJsonParser`, `ClaudeLauncher`, `AppTo
 
 Build order, each phase usable on its own:
 
-1. **Spike (a day or two), on all four machines.** Confirm that `claude -p` sees the Gmail, Calendar and Slack connectors and their exact tool names; that a `PostToolUse` hook receives their raw output and `updatedToolOutput` shrinks it; that a `PreToolUse` hook can deny a send; that hooks load from a per-run `--settings` file; that a local model runs on each machine's GPU (Foundry Local at first; llama.cpp since December 2026); and whether `claude.exe` runs natively on ARM64.
+1. **Spike (a day or two), on all four machines.** Confirm that `claude -p` sees the Gmail, Calendar and Slack connectors and their exact tool names; that a `PostToolUse` hook receives their raw output and `updatedToolOutput` shrinks it; that a `PreToolUse` hook can deny a send; that hooks load from a per-run `--settings` file; and whether `claude.exe` runs natively on ARM64.
 2. **Read-only mirror.** Pull jobs, capture, parsers, rules, and the four tabs. Offline reading works.
 3. **To-dos in git.** The repository, Handled marks, capture to-do from email and Slack, migration of the artifact's current to-dos.
 4. **Outbox and sending.** Compose, queue, undo window, Send job, guard hook, Held review, Gmail drafts, RSVPs.
-5. **AI help.** Claude drafting online, llama.cpp drafting and provisional triage offline or over Claude's usage limit, style examples, polish before send.
+5. **AI help.** Claude drafting, with style examples.
 6. **Shared jobs and polish.** Nightly sweep and meeting prep on one machine, results in git; tray, notifications, scheduled sync while minimized.
 
 ### Spike results
@@ -358,7 +274,7 @@ Build order, each phase usable on its own:
 - **Run folders must be outside any repository.** Claude Code walks up from its working folder for `CLAUDE.md`; a run under `spike/out` read this repo's and was confused by it. `%LOCALAPPDATA%\DailyDocket\runs` meets this.
 - **Launch with the parent's `CLAUDE*` and `ANTHROPIC*` variables removed**, so a DailyDocket started from inside a Claude session does not inherit host auth or session state.
 
-Still to run: pillar, SpeedyGonzales and the Surface (ARM64 `claude.exe`). The local model test on the Surface ran on December 7, 2026 (see AI help).
+Still to run: pillar, SpeedyGonzales and the Surface (ARM64 `claude.exe`).
 
 ### Phase 2 as built
 
@@ -386,7 +302,7 @@ The to-dos and Handled marks live in `maccoss/DailyDocket-Data` as designed: `to
 - **Every send is two runs.** A reading run fetches the one conversation fresh (`get_thread` metadata, or `slack_read_thread`/`slack_read_channel` from the base ts); anything newer than the item's base holds it. Then a sending run, allowed only the one send tool, with every read and every other write disallowed, makes the exact call; the `PreToolUse` guard allows the claimed tool once and replaces its input with the item's claim, so a mistyped argument cannot change or block the send (checked live in December 2026: under `dontAsk`, an allow with `updatedInput` runs a tool that is off the allowlist with the replaced input, and the capture sees it). The result's id is taken from the run's capture of the call. A Slack fresh read is text, so any later ts in it holds the item: it errs toward a look.
 - **Email replies always pass explicit `to` and `cc`** (the person answered, or everyone else on the newest message for Reply all, never Mike), so what the guard checks is what he saw. `includeSignature` follows the setting (default on).
 - **The outbox is schema version 2**, added to an existing cache without dropping it; a database from a newer version is refused rather than dropped. Refused, the app cannot open its window, so it runs the update check at once and installs what it finds without waiting for Restart (there is nothing open to lose); otherwise it would never reach the check and could not update itself. Unsent items are mirrored to `outbox.json`, encrypted with DPAPI for the Windows account (it holds unsent replies and their recipients; DPAPI rather than the database key so it survives losing the database).
-- **Draft with Claude** (since December 2026 **Draft**, which hands off to the local model when Claude cannot help) runs Sonnet with no tools at all, the conversation and a few of his recent sent emails in the prompt, and an optional line of guidance ("Say"). Without guidance it must not decide for him: a reply that turns on a decision is written around a bracketed choice. A house-style filter removes em dashes. About $0.08 to $0.29 a draft on skiddaw.
+- **Draft with Claude** runs Sonnet with no tools at all, the conversation and a few of his recent sent emails in the prompt, and an optional line of guidance ("Say"). Without guidance it must not decide for him: a reply that turns on a decision is written around a bracketed choice. A house-style filter removes em dashes. About $0.08 to $0.29 a draft on skiddaw.
 - **Added the night of November 22:** Accept, Maybe and Decline on events from his own calendar (on a shared calendar the attendee "self" is that calendar, so responses are offered only where it is him), sent at once (December 2026: no undo window, and a lane of their own in the outbox worker so they never wait behind a reply), a new choice replacing any earlier unsent one; Save to Gmail drafts from the reply box; Claude drafting the To do capture (the artifact's brief, no tools).
 - **Marking threads read in Gmail (decided November 22):** Gmail kept showing mail already handled in the app as unread, so a thread is marked read (`unlabel_thread` UNREAD, through the guarded outbox) when Mike presses Handled, and when a reply of his has actually been sent: never when it is queued, held or undone, so a message that arrived in the meantime is not hidden. A setting (`MarkReadInGmail`) turns it off; it is housekeeping, so a failed one is dropped, not shown.
 - **A need-reply label in Gmail (decided December 14):** Mike wanted the threads he owes a reply to stand out in Gmail too, with his existing red "Need Action/Reply" label, added without taking anything out of the inbox. `mail.needReplyLabel` in `docket.yaml` names the label by id (the id is personal, so it is not in this repository). After each sync whose mail pull worked, the app labels every thread the Email tab shows as owed and unlabels every thread it labeled that has left the tab (he replied, pressed Handled, or Claude judged it needs no reply). Which threads it labeled is kept in the data repository (`labels/need-reply/`), not read back from Gmail, for two reasons: a pull rereads a thread only when something new arrives, so the cache would never see the label, and four computers share one record instead of each labeling the same threads. Only threads in that record are ever unlabeled, so a label he adds by hand stays; a thread being judged again keeps its label, and one missing from the cache (just rebuilt) is left alone. The changes go through one guarded writer run per sync (Haiku, at most 20 calls, every call claimed, reads disallowed), not one outbox item per thread: the first sync may have dozens. A change counts as made only when its capture shows the call went through; anything else is tried at the next sync, and after two failures in a row it waits an hour, then two, four and so on up to a day (kept in memory, per computer), so a deleted label or thread cannot cost a run at every sync on every computer. A thread that ages out of the tab's window loses the label too, since the tab no longer shows it. Each record names only the label it put on (`label: Label_40`), never the machine or time, so two computers that label one thread before syncing write the same file; `labels/` also takes the remote's copy on a conflict. Because the record names the label, changing `needReplyLabel` takes the old label off every recorded thread (the new one goes on a sync later, once the old record is gone, so a failed removal never strands a label no record names), and clearing it takes the label off everywhere. Only a user label id (`Label_` and a number) is accepted: a system label such as INBOX or TRASH would move threads, so it is refused with a warning in the log. The step lives in Core (`NeedReplyLabeler`, run from `SyncScheduler.AfterTriage`) and catches every error, so it can never stop syncing.
@@ -443,7 +359,6 @@ Each has a recommendation, so work can start on the defaults.
 - [ ] **Which machine runs the nightly sweep and meeting prep.** Decided: skiddaw, the least-used machine (i9-12900K, 64 GB), with SpeedyGonzales as the first fallback (since replaced in `config/docket.yaml` by blencathra, the home desktop). No GPU is needed, since these runs are Claude working in the cloud; the machine only has to be on and online. A lease file in the repository lets another machine take over when it misses a run. Set in `config/docket.yaml`.
 - [ ] **The artifact dashboard.** Decided: retire it later. It keeps running alongside the app until the app covers its daily use; its to-dos move to the repository in phase 3, and from then on the repository is the only to-do list.
 - [ ] **Undo window before sending.** Decided: 60 seconds, adjustable in settings.
-- [x] **Surface RAM**, which sets how large an offline model it can hold: 64 GB (confirmed December 2026). Gemma 4 26B (14.4 GB) fits with room to spare.
 - [ ] **App name.** Decided: DailyDocket.
 - [ ] **Direct APIs later?** Only if pull runs use too much of the team seat; needs a Google Cloud OAuth client (UW Workspace may require approval) and a Slack app.
   Revisited December 6, 2026, for sends only. Sending, Gmail drafts, marking read and Accept, Maybe or Decline need no judgment, so code could call the Gmail and Calendar APIs directly: instant, no Claude usage, unaffected by the usage limit, and no model retyping an id (the Skiddaw failure fixed in 26.4.1). Slack would not need it, since Reply opens the Slack app. Decided: stay with Claude for now. Going through the connectors avoided registering a Google OAuth client with UW and its sign-in, which was the reason for this design, and the cost is now small: over the limit, sends wait in the outbox and go by themselves at the reset (`UsageLimit`). Revisit if waiting for a reset hurts in practice, such as an RSVP stuck for hours; Calendar would be the first to move, with the smallest permission.
