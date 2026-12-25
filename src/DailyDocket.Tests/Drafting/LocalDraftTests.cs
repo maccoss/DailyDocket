@@ -123,6 +123,7 @@ public sealed class LocalDraftTests : IDisposable
     {
         var model = Path.Combine(_dir.FullName, "model.gguf");
         LocalModelSetup.Resolve(new AppSettings { LocalModelFile = model }).Problem.ShouldNotBeNull().ShouldContain(model);
+        LocalModelSetup.Resolve(new AppSettings { LocalModelFile = model }).Problem!.ShouldContain("Choose model file");
 
         File.WriteAllText(model, "");
         var choice = LocalModelSetup.Resolve(new AppSettings { LocalModelFile = model }, _dir.FullName);

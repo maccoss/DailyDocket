@@ -21,6 +21,7 @@ public sealed class TrayIcon : IDisposable
 {
     private readonly Window _window;
     private readonly MainViewModel _viewModel;
+    private readonly OfflineDraftingViewModel _offline;
     private readonly AppSettings _settings;
     private readonly SettingsStore _settingsStore;
     private readonly Forms.NotifyIcon _icon;
@@ -28,10 +29,11 @@ public sealed class TrayIcon : IDisposable
     private readonly Forms.ToolStripMenuItem _localModel;
     private Notice? _shown;
 
-    public TrayIcon(Window window, MainViewModel viewModel, AppSettings settings, SettingsStore settingsStore)
+    public TrayIcon(Window window, MainViewModel viewModel, OfflineDraftingViewModel offline, AppSettings settings, SettingsStore settingsStore)
     {
         _window = window;
         _viewModel = viewModel;
+        _offline = offline;
         _settings = settings;
         _settingsStore = settingsStore;
 
@@ -79,6 +81,7 @@ public sealed class TrayIcon : IDisposable
         };
 
         _viewModel.NoticeRaised += Show;
+        _offline.Ended += ShowOfflineEnded;
     }
 
     private static readonly (string Label, NotifyAbout Choice)[] NotifyChoices =
@@ -109,6 +112,24 @@ public sealed class TrayIcon : IDisposable
         items.Clear();
         var file = _settings.LocalModelFile;
         items.Add(new Forms.ToolStripMenuItem(string.IsNullOrWhiteSpace(file) ? "Off: no model file chosen" : $"Model: {Path.GetFileName(file)}") { Enabled = false });
+
+        // The same button as Setup's, for a computer that is already set up.
+        _offline.Refresh();
+        if (_offline.CanSetUp)
+        {
+            // The window comes up first: its status bar is where the progress, or a problem, shows.
+            items.Add(_offline.ButtonLabel, null, (_, _) =>
+            {
+                ShowWindow();
+                _offline.SetUpCommand.Execute(null);
+            });
+        }
+        else if (_offline.IsBusy)
+        {
+            items.Add(new Forms.ToolStripMenuItem(_offline.Detail) { Enabled = false });
+            items.Add("Pause the download", null, (_, _) => _offline.PauseOrDismissCommand.Execute(null));
+        }
+
         items.Add("Choose model file...", null, (_, _) => ChooseModelFile());
 
         var onGpu = _settings.LocalModelOnGpu ?? LocalModelSetup.GpuByDefault(System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture);
@@ -144,6 +165,7 @@ public sealed class TrayIcon : IDisposable
         _settingsStore.Save(_settings);
         Serilog.Log.Information("Local model set to {File} on the {Device}", Path.GetFileName(_settings.LocalModelFile ?? "(off)"), _settings.LocalModelOnGpu switch { true => "GPU", false => "CPU", null => "default device" });
         _viewModel.LocalModelChanged();
+        _offline.Refresh();
     }
 
     /// <summary>Brings the window back from the notification area or the taskbar.</summary>
@@ -163,6 +185,21 @@ public sealed class TrayIcon : IDisposable
         // The last one shown is the one a click opens; Windows shows one at a time from an icon.
         _shown = notice;
         _icon.ShowBalloonTip(10_000, notice.Title, notice.Text.Length > 0 ? notice.Text : " ", Forms.ToolTipIcon.None);
+    }
+
+    /// <summary>
+    /// The model's download can end an hour after it started. When the window is not there to show
+    /// how, a notification does, whatever Notifications says: it answers something Mike pressed.
+    /// </summary>
+    private void ShowOfflineEnded(string note)
+    {
+        if (_window.IsVisible && _window.WindowState != WindowState.Minimized)
+        {
+            return;
+        }
+
+        _shown = null;
+        _icon.ShowBalloonTip(10_000, "Offline drafting", note, Forms.ToolTipIcon.None);
     }
 
     /// <summary>The exe's own icon (once the app has one), or Windows' generic application icon.</summary>
@@ -186,6 +223,7 @@ public sealed class TrayIcon : IDisposable
     public void Dispose()
     {
         _viewModel.NoticeRaised -= Show;
+        _offline.Ended -= ShowOfflineEnded;
 
         // Hidden first: a disposed icon can otherwise linger in the notification area until hovered.
         _icon.Visible = false;
