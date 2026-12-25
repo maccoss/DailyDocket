@@ -28,7 +28,7 @@ public sealed partial class SetupViewModel : ObservableObject
     private CancellationTokenSource? _waiting;
 
     public SetupViewModel(SetupChecks checks, ClaudeLogin claudeLogin, AppSettings settings, SettingsStore settingsStore,
-        DataSync data, Func<Task<string?>> connectData, OfflineDraftingViewModel offline, ILogger log)
+        DataSync data, Func<Task<string?>> connectData, ILogger log)
     {
         _checks = checks;
         _claudeLogin = claudeLogin;
@@ -36,20 +36,12 @@ public sealed partial class SetupViewModel : ObservableObject
         _settingsStore = settingsStore;
         _data = data;
         _connectData = connectData;
-        Offline = offline;
-        offline.Refresh();
         _log = log;
         RepositoryText = settings.DataRepositoryUrl;
         Status = "Checking...";
     }
 
     public ObservableCollection<SetupItem> Rows { get; } = [];
-
-    /// <summary>
-    /// Offline drafting, apart from the checklist because it is optional: a row there counts as
-    /// something missing, and would open Setup at every start on computers that go without.
-    /// </summary>
-    public OfflineDraftingViewModel Offline { get; }
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(FixCommand), nameof(AlternateCommand), nameof(ChangeRepositoryCommand))]

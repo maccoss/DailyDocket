@@ -24,9 +24,8 @@ public partial class MainWindow : Window
     private bool _setupProblemShown;
     private DateTimeOffset _lastSetupCheck;
     private readonly TrayIcon _tray;
-    private readonly OfflineDraftingViewModel _offline;
 
-    public MainWindow(MainViewModel viewModel, UpdateBarViewModel updates, OfflineDraftingViewModel offline, SetupChecks setup, ClaudeLogin claudeLogin, TodoBook book,
+    public MainWindow(MainViewModel viewModel, UpdateBarViewModel updates, SetupChecks setup, ClaudeLogin claudeLogin, TodoBook book,
         SettingsStore settingsStore, AppSettings settings, ILogger<MainWindow> log)
     {
         InitializeComponent();
@@ -40,9 +39,6 @@ public partial class MainWindow : Window
         DataContext = viewModel;
         UpdateBar.DataContext = updates;
         updates.BeforeRestart = SaveReplies;
-        _offline = offline;
-        OfflineBar.DataContext = offline;
-        offline.Changed += viewModel.LocalModelChanged;
 
         if (settings.WindowWidth is > 400 and var width && settings.WindowHeight is > 300 and var height)
         {
@@ -50,7 +46,7 @@ public partial class MainWindow : Window
             Height = height;
         }
 
-        _tray = new TrayIcon(this, viewModel, offline, settings, settingsStore);
+        _tray = new TrayIcon(this, viewModel, settings, settingsStore);
         Loaded += (_, _) =>
         {
             _viewModel.Start();
@@ -128,7 +124,7 @@ public partial class MainWindow : Window
         try
         {
             SetupWindow.Show(this, new SetupViewModel(_setup, _claudeLogin, _settings, _settingsStore, _book.Sync,
-                _viewModel.ConnectDataAsync, _offline, _log));
+                _viewModel.ConnectDataAsync, _log));
         }
         finally
         {

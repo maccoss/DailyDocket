@@ -13,7 +13,7 @@ namespace DailyDocket.Core.Jobs;
 /// Every <c>claude -p</c> run reports the account's limit (a <see cref="RateLimitNotice"/>), with the
 /// time it resets. Once a run is refused, every further run would be refused too until then, and
 /// each would put another failure in the banner, so the app stops asking and says once when Claude
-/// is back (December 2026, Mike: a local model for "when we overextended the usage of our account").
+/// is back (December 2026).
 /// </para>
 /// <para>
 /// Not saved across a restart: the first run after one is refused again, at no cost, and learns

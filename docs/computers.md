@@ -13,10 +13,10 @@ computer and is shared.
 | Computer | Hardware | Build | Role |
 | --- | --- | --- | --- |
 | **skiddaw** | Intel i9-12900K, 64 GB | win-x64 | The designated machine for the nightly jobs: the deep sweep of older mail and meeting prep. Least used for everyday work, so it is the one left on |
-| **blencathra** | Intel i9-9900K, GeForce GTX 1650 (4 GB), 64 GB | win-x64 | The home desktop. First fallback for the nightly jobs when skiddaw misses a night. Also where the first local-model test ran (December 2026) |
+| **blencathra** | Intel i9-9900K, GeForce GTX 1650 (4 GB), 64 GB | win-x64 | The home desktop. First fallback for the nightly jobs when skiddaw misses a night. |
 | **pillar** | Intel i9-14900K, RTX 4060 Ti (16 GB), 64 GB | win-x64 | The work desktop. Everyday use |
 | **SpeedyGonzales** | AMD Ryzen AI 9 HX 370, Radeon 890M, 96 GB | win-x64 | Everyday use |
-| **Surface Laptop 7** | Snapdragon X Elite, Adreno X1-85 GPU, 64 GB | win-arm64 | The laptop, and the computer most often offline. The main target for the planned local model |
+| **Surface Laptop 7** | Snapdragon X Elite, Adreno X1-85 GPU, 64 GB | win-arm64 | The laptop, and the computer most often offline. |
 
 Which computer runs the nightly jobs, and which ones stand in for it, is set in the data
 repository's `config/docket.yaml`:
@@ -82,24 +82,3 @@ catchUp: 2026-12-06T12:34:08-08:00
 
 Each computer checks the schedule every ten minutes, and syncs the repository for it only when
 something is due, so the lease costs nothing the rest of the day.
-
-## The local model
-
-A local model drafts replies while offline, while Claude is paused, or when you press **Draft
-locally**. It runs in llama.cpp's `llama-server`, bundled with the app, on whatever each computer
-has. It is off on each computer until **Set up offline drafting** is pressed, in Setup or in the tray
-icon's **Local model** menu: that downloads Gemma 4 26B (14.4 GB, each computer keeps its own copy)
-and turns it on. It uses the GPU only when the card's own memory holds the whole model, and the CPU
-otherwise; **Run on the GPU** in that menu changes it:
-
-| Computer | Where the model runs |
-| --- | --- |
-| Surface Laptop 7 | The CPU, which tested faster than the Adreno GPU (llama.cpp's OpenCL build) |
-| pillar | The RTX 4060 Ti, through Vulkan |
-| SpeedyGonzales | The CPU, or the Radeon 890M through Vulkan if **Run on the GPU** is ticked |
-| skiddaw, blencathra | The CPU, if turned on. Off by default, since both are always online |
-
-The first test, on blencathra, favored Gemma 4 26B for the quality of its drafts. The Surface test
-(December 7, 2026) confirmed it: on the Surface's CPU, 26B starts writing in about 3 seconds and
-finishes a draft in about 6, faster than on its GPU. Gemma 4 26B on the CPU is the Surface's model.
-Details in [design.md](design.md#ai-help-claude-online-a-local-model-offline-or-over-the-limit).

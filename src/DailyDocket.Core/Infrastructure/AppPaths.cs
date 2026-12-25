@@ -26,7 +26,6 @@ public sealed class AppPaths
         RunDirectory = Path.Combine(Root, "runs");
         CaptureDirectory = Path.Combine(Root, "captures");
         TodoRepositoryDirectory = Path.Combine(Root, "repo");
-        ModelDirectory = Path.Combine(Root, "models");
     }
 
     /// <summary>The application data root.</summary>
@@ -55,9 +54,6 @@ public sealed class AppPaths
 
     /// <summary>The default clone of the private to-do repository.</summary>
     public string TodoRepositoryDirectory { get; }
-
-    /// <summary>Where the app downloads the local model; made only when it does.</summary>
-    public string ModelDirectory { get; }
 
     /// <summary>Held open while the application runs, so a second copy can tell there is one.</summary>
     public string InstanceLockFile => Path.Combine(Root, "instance.lock");
