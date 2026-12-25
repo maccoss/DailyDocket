@@ -87,14 +87,16 @@ something is due, so the lease costs nothing the rest of the day.
 
 A local model drafts replies while offline, while Claude is paused, or when you press **Draft
 locally**. It runs in llama.cpp's `llama-server`, bundled with the app, on whatever each computer
-has. It is off on each computer until a model file is chosen from the tray icon's **Local model**
-menu, since the file is several GB and each computer keeps its own copy:
+has. It is off on each computer until **Set up offline drafting** is pressed, in Setup or in the tray
+icon's **Local model** menu: that downloads Gemma 4 26B (14.4 GB, each computer keeps its own copy)
+and turns it on. It uses the GPU only when the card's own memory holds the whole model, and the CPU
+otherwise; **Run on the GPU** in that menu changes it:
 
 | Computer | Where the model runs |
 | --- | --- |
 | Surface Laptop 7 | The CPU, which tested faster than the Adreno GPU (llama.cpp's OpenCL build) |
 | pillar | The RTX 4060 Ti, through Vulkan |
-| SpeedyGonzales | The Radeon 890M through Vulkan, or the CPU |
+| SpeedyGonzales | The CPU, or the Radeon 890M through Vulkan if **Run on the GPU** is ticked |
 | skiddaw, blencathra | The CPU, if turned on. Off by default, since both are always online |
 
 The first test, on blencathra, favored Gemma 4 26B for the quality of its drafts. The Surface test

@@ -36,6 +36,16 @@
         <!-- Status: online, when each source last synced, the outbox, the local model. -->
         <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Padding="24,6">
             <DockPanel>
+                <!-- The offline model's download, which outlives the Setup window that started it. A
+                     line of its own, so neither it nor the sync status is cut short in a narrow
+                     window. Its DataContext is the OfflineDraftingViewModel (set in code). -->
+                <DockPanel x:Name="OfflineBar" DockPanel.Dock="Top" Margin="0,0,0,6">
+                    <DockPanel.Visibility>
+                        <Binding Path="Note" Converter="{x:Static vm:Converters.NonEmptyToVisibility}" />
+                    </DockPanel.Visibility>
+                    <Button DockPanel.Dock="Right" Content="{Binding NoteButton}" Command="{Binding PauseOrDismissCommand}" Padding="8,0" Margin="8,0,0,0" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding Note}" Style="{StaticResource Mono}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                </DockPanel>
                 <TextBlock DockPanel.Dock="Right" Text="{Binding Version, StringFormat=v{0}}" Style="{StaticResource Mono}" Foreground="{StaticResource MutedBrush}" />
                 <TextBlock Text="{Binding Status}" Style="{StaticResource Mono}" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" />
             </DockPanel>

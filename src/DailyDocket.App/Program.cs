@@ -235,6 +235,9 @@ public static class Program
         services.AddSingleton(provider => new DailyDocket.Core.LocalModel.LlamaServer(
             Path.Combine(paths.LogDirectory, "llama-server.log"),
             provider.GetRequiredService<ILogger<DailyDocket.Core.LocalModel.LlamaServer>>()));
+        services.AddSingleton(provider => new DailyDocket.Core.LocalModel.ModelDownloader(
+            provider.GetRequiredService<ILogger<DailyDocket.Core.LocalModel.ModelDownloader>>()));
+        services.AddSingleton<OfflineDraftingViewModel>();
         services.AddSingleton<Drafter>();
         services.AddSingleton<TodoViewModel>();
         services.AddSingleton<MainViewModel>();

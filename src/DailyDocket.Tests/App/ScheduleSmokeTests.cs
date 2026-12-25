@@ -135,6 +135,62 @@ public sealed class ScheduleSmokeTests
             window.Width = 1100;
             Pump();
 
+            // Setup offers offline drafting. A test's folder has no llama-server, so pressing the
+            // button must say so and download nothing.
+            var offline = services.GetRequiredService<OfflineDraftingViewModel>();
+            DailyDocket.Core.LocalModel.LocalModelSetup.ProblemBeforeDownload(services.GetRequiredService<AppSettings>(), 64L << 30).ShouldNotBeNull();
+            Exception? setupFailure = null;
+            var look = new DispatcherTimer { Interval = TimeSpan.FromSeconds(8) };
+            look.Tick += (_, _) =>
+            {
+                look.Stop();
+                var setup = app.Windows.OfType<DailyDocket.App.Views.SetupWindow>().Single();
+                try
+                {
+                    Snapshot(setup, "setup");
+                    var button = Descendants<Button>(setup).Single(b => Equals(b.Content, "Set up offline drafting"));
+                    button.IsVisible.ShouldBeTrue();
+                    button.Command.Execute(null);
+                    Pump();
+                    offline.IsBusy.ShouldBeFalse();
+                    Descendants<TextBlock>(setup).ShouldContain(t => t.IsVisible && t.Text.Contains("server is missing"));
+                }
+                catch (Exception e)
+                {
+                    setupFailure = e;
+                }
+                finally
+                {
+                    setup.Close();
+                }
+            };
+            look.Start();
+            Descendants<Button>(window).Single(b => Equals(b.Content, "Setup")).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            setupFailure.ShouldBeNull();
+
+            // The download shows in the status bar once Setup is closed.
+            offline.Note = "Downloading the offline model: 3.2 GB of 14.4 GB (22%)";
+            offline.NoteButton = "Pause";
+            Pump();
+            ((FrameworkElement)window.FindName("OfflineBar")).IsVisible.ShouldBeTrue();
+            Snapshot(window, "downloading");
+
+            // In the narrowest window even a long failure leaves its button whole and in reach.
+            offline.Note = "The download of Gemma 4 26B stopped (something other than the model answered, such as a Wi-Fi sign-in page). What has arrived is kept: resume it when the connection is better.";
+            offline.NoteButton = "OK";
+            window.Width = window.MinWidth;
+            Pump();
+            var bar = (FrameworkElement)window.FindName("OfflineBar");
+            var ok = Descendants<Button>(bar).Single();
+            var edge = ok.TranslatePoint(new Point(ok.ActualWidth, ok.ActualHeight), (FrameworkElement)window.Content);
+            edge.X.ShouldBeLessThanOrEqualTo(((FrameworkElement)window.Content).ActualWidth);
+            ok.ActualWidth.ShouldBeGreaterThanOrEqualTo(ok.DesiredSize.Width - ok.Margin.Left - ok.Margin.Right);
+            Snapshot(window, "narrow-failure");
+            ok.Command.Execute(null);
+            window.Width = 1100;
+            Pump();
+            ((FrameworkElement)window.FindName("OfflineBar")).IsVisible.ShouldBeFalse();
+
             // Minimizing hides the window to the notification area.
             window.WindowState = WindowState.Minimized;
             Pump();

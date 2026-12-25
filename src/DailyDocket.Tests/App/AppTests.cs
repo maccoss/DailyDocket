@@ -36,6 +36,10 @@ public sealed class AppTests
         }
     }
 
+    /// <summary>On any computer: the display keys beside the adapters are closed to users, and must not stop it.</summary>
+    [Fact]
+    public void Graphics_memory_can_be_read() => DailyDocket.App.Services.GraphicsMemory.DedicatedBytes().ShouldBeGreaterThanOrEqualTo(0);
+
     [Theory]
     [InlineData(30, "30m")]
     [InlineData(150, "3h")]

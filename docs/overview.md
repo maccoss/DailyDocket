@@ -73,8 +73,10 @@ with a sync at that moment.
 
 **The local model** (llama.cpp's `llama-server` with Gemma 4 26B, running on the computer itself;
 on the Surface, on its CPU) drafts replies offline or while Claude is paused, and whenever you
-press **Draft locally**. It is off until you choose a model file from the tray icon's **Local
-model** menu. It cannot read new mail or send: it writes only from what the app already has. The
+press **Draft locally**. It is off until you press **Set up offline drafting** in **Setup**, which
+downloads the model once (14.4 GB) while you keep working; the download can be paused and resumes
+where it stopped. The tray icon's **Local model** menu has the same button, and lets you choose
+another model file. It cannot read new mail or send: it writes only from what the app already has. The
 design is in
 [design.md](design.md#ai-help-claude-online-a-local-model-offline-or-over-the-limit).
 

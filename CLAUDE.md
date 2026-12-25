@@ -53,7 +53,8 @@ src/DailyDocket.Core/        all logic, no UI types                          net
   Nightly/                   the nightly jobs' lease (state/lease.yaml), schedule and runner
   Prep/                      meeting prep: event selection, brief files, the per-event runs
   Drafting/                  draft prompts, reply guides, Claude or the local model (DraftRouting)
-  LocalModel/                llama-server: LlamaServer (start, ask, stop when idle), LocalModelSetup
+  LocalModel/                llama-server: LlamaServer (start, ask, stop when idle), LocalModelSetup,
+                             ModelDownloader (the pinned model, resumable)
   Verdicts/                  verdicts shared through git (verdicts/email, verdicts/slack)
   Notifications/             what is new enough to notify about
 src/DailyDocket.Data/        SQLite with SQLCipher: schema, capture ingestion, the tabs' queries
@@ -86,6 +87,7 @@ dotnet test --project src/DailyDocket.Tests/DailyDocket.Tests.csproj
   little Claude usage) into a temporary folder, deleted afterward since it holds real mail;
   `DAILYDOCKET_KEEP=1` keeps it, and `DAILYDOCKET_INSPECT=<that folder>` prints what the tabs would
   show (delete the folder when done).
+- `DAILYDOCKET_LIVE_DOWNLOAD=1` fetches a few MB of the real local model, pauses and resumes.
 - Publishing the hook ahead of time needs Visual Studio's C++ build tools.
 - Both `win-x64` and `win-arm64` are published; nothing may depend on x64 emulation.
 
